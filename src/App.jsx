@@ -19,10 +19,21 @@ import {
   FileText,
 } from "lucide-react";
 
+const FALLBACK_FIREBASE_CONFIG = {
+  apiKey: "AIzaSyAyYwfIHy0YYNjFoAu_B-W49XcZ9XDb2Pg",
+  authDomain: "koruma-f1640.firebaseapp.com",
+  databaseURL: "https://koruma-f1640-default-rtdb.firebaseio.com",
+  projectId: "koruma-f1640",
+  storageBucket: "koruma-f1640.firebasestorage.app",
+  messagingSenderId: "1042468681792",
+  appId: "1:1042468681792:web:812105890247feedab87a5",
+  measurementId: "G-EXMHLYG52C",
+};
+
 const FIREBASE_CONFIG =
   typeof window !== "undefined" && window.__FIREBASE_CONFIG__
     ? window.__FIREBASE_CONFIG__
-    : null;
+    : FALLBACK_FIREBASE_CONFIG;
 
 const STORAGE_PREFIX = "note_app_";
 const DB_ROOT = "note_app";
