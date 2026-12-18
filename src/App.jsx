@@ -227,15 +227,25 @@ export default function App() {
   const [newNoteModalOpen, setNewNoteModalOpen] = useState(false);
   const [newNoteTitle, setNewNoteTitle] = useState("");
 
-  // FD Yönetici Paneli state'leri
   const [adminPanelOpen, setAdminPanelOpen] = useState(false);
-  const [usersRegistry, setUsersRegistry] = useState({});
+  const [usersRegistry, setUsersRegistry] = useState(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      return JSON.parse(
+        window.localStorage.getItem(`${STORAGE_PREFIX}users_registry`) || "{}"
+      );
+    } catch {
+      return {};
+    }
+  });
   const [loginLogs, setLoginLogs] = useState([]);
 
+  const [dbReady, setDbReady] = useState(false);
   const dbRef = useRef(null);
   const noteBottomRef = useRef(null);
   const secretBottomRef = useRef(null);
   const purgeInFlightRef = useRef(new Set());
+  const pendingSyncRef = useRef([]);
 
   const tg = DARK_THEME;
   const effectiveNick = entered ? activeSessionNick : nickname;
@@ -269,7 +279,10 @@ export default function App() {
     () =>
       Object.entries(usersRegistry)
         .filter(([, u]) => u && u.status === "pending")
-        .sort((a, b) => Number(b[1]?.requestedAt || 0) - Number(a[1]?.requestedAt || 0)),
+        .sort(
+          (a, b) =>
+            Number(b[1]?.requestedAt || 0) - Number(a[1]?.requestedAt || 0)
+        ),
     [usersRegistry]
   );
 
@@ -277,7 +290,10 @@ export default function App() {
     () =>
       Object.entries(usersRegistry)
         .filter(([, u]) => u && u.status !== "pending")
-        .sort((a, b) => Number(b[1]?.lastLoginAt || 0) - Number(a[1]?.lastLoginAt || 0)),
+        .sort(
+          (a, b) =>
+            Number(b[1]?.lastLoginAt || 0) - Number(a[1]?.lastLoginAt || 0)
+        ),
     [usersRegistry]
   );
 
@@ -307,6 +323,13 @@ export default function App() {
   useEffect(() => {
     if (typeof window !== "undefined")
       window.localStorage.setItem(
+        `${STORAGE_PREFIX}users_registry`,
+        JSON.stringify(usersRegistry)
+      );
+  }, [usersRegistry]);
+  useEffect(() => {
+    if (typeof window !== "undefined")
+      window.localStorage.setItem(
         `${STORAGE_PREFIX}notes_v1`,
         JSON.stringify(notes)
       );
@@ -326,13 +349,31 @@ export default function App() {
         ? getApps()[0]
         : initializeApp(FIREBASE_CONFIG);
       dbRef.current = getDatabase(app);
+      setDbReady(true);
+      if (pendingSyncRef.current.length > 0) {
+        const queue = [...pendingSyncRef.current];
+        pendingSyncRef.current = [];
+        queue.forEach((fn) => fn(dbRef.current));
+      }
     } catch (err) {
       console.error("Firebase hatası:", err);
     }
   }, []);
 
+  function runDbWrite(fn) {
+    if (dbRef.current) {
+      try {
+        fn(dbRef.current);
+      } catch (err) {
+        console.error("DB yazma hatası:", err);
+      }
+    } else {
+      pendingSyncRef.current.push(fn);
+    }
+  }
+
   useEffect(() => {
-    if (!dbRef.current) return;
+    if (!dbReady || !dbRef.current) return;
     const unsubFd = onValue(
       ref(dbRef.current, `${DB_ROOT}/admin_config/fd`),
       (snap) => {
@@ -362,7 +403,10 @@ export default function App() {
     const unsubUsers = onValue(
       ref(dbRef.current, `${DB_ROOT}/users_registry`),
       (snap) => {
-        setUsersRegistry(snap.val() || {});
+        const val = snap.val();
+        if (val && typeof val === "object") {
+          setUsersRegistry(val);
+        }
       }
     );
     const unsubLogs = onValue(
@@ -382,10 +426,10 @@ export default function App() {
       unsubUsers();
       unsubLogs();
     };
-  }, []);
+  }, [dbReady]);
 
   useEffect(() => {
-    if (!entered || !dbRef.current || !ownerKey) return;
+    if (!entered || !dbReady || !dbRef.current || !ownerKey) return;
     return onValue(ref(dbRef.current, `${DB_ROOT}/notes/${ownerKey}`), (snap) => {
       const val = snap.val() || {};
       const list = Object.entries(val)
@@ -393,7 +437,7 @@ export default function App() {
         .filter((n) => n?.title);
       if (list.length > 0) setNotes(list);
     });
-  }, [entered, ownerKey]);
+  }, [entered, dbReady, ownerKey]);
 
   function purgeExpiredMessagesAtPath(dbPath, noticePath, entries, currentNow) {
     if (!dbPath || !Array.isArray(entries) || entries.length === 0) return;
@@ -407,18 +451,21 @@ export default function App() {
       if (!key || purgeInFlightRef.current.has(key)) return;
       purgeInFlightRef.current.add(key);
       addedCount += 1;
-      if (dbRef.current) remove(ref(dbRef.current, `${dbPath}/${key}`));
+      runDbWrite((db) => remove(ref(db, `${dbPath}/${key}`)));
     });
-    if (addedCount > 0 && noticePath && dbRef.current)
-      push(ref(dbRef.current, noticePath), { count: addedCount, ts: currentNow });
+    if (addedCount > 0 && noticePath) {
+      runDbWrite((db) =>
+        push(ref(db, noticePath), { count: addedCount, ts: currentNow })
+      );
+    }
   }
 
   useEffect(() => {
-    if (!entered || !secretUnlocked || !dbRef.current) {
-      setSecretMessages([]);
+    if (!entered || !secretUnlocked) {
       setSecretExpiredCount(0);
       return;
     }
+    if (!dbReady || !dbRef.current) return;
     const msgsPath = `${DB_ROOT}/secret_room/messages`;
     const noticePath = `${DB_ROOT}/secret_room/expired_notices`;
     const unsubMsgs = onValue(ref(dbRef.current, msgsPath), (snap) => {
@@ -427,15 +474,21 @@ export default function App() {
         .map(([fbKey, item]) => ({ id: item?.id || fbKey, fbKey, ...item }))
         .sort((a, b) => (a.ts || 0) - (b.ts || 0));
       purgeExpiredMessagesAtPath(msgsPath, noticePath, entries, Date.now());
-      setSecretMessages(
-        entries
-          .filter(
-            (m) =>
-              (!m?.ts || Date.now() - Number(m.ts) < ONE_HOUR_MS) &&
-              !m?.deletedFor?.[myId]
-          )
-          .slice(-150)
-      );
+      const remoteList = entries
+        .filter(
+          (m) =>
+            (!m?.ts || Date.now() - Number(m.ts) < ONE_HOUR_MS) &&
+            !m?.deletedFor?.[myId]
+        )
+        .slice(-150);
+      setSecretMessages((prev) => {
+        const localPending = prev.filter(
+          (p) =>
+            String(p.id || "").startsWith("sec_") &&
+            !remoteList.some((r) => r.id === p.id)
+        );
+        return [...remoteList, ...localPending].slice(-150);
+      });
     });
     const unsubNotices = onValue(ref(dbRef.current, noticePath), (snap) => {
       const val = snap.val() || {};
@@ -450,7 +503,7 @@ export default function App() {
       unsubMsgs();
       unsubNotices();
     };
-  }, [entered, secretUnlocked, myId, nowTick]);
+  }, [entered, secretUnlocked, dbReady, myId, nowTick]);
 
   useEffect(() => {
     if (secretUnlocked && secretBottomRef.current)
@@ -458,7 +511,7 @@ export default function App() {
   }, [secretMessages, secretUnlocked]);
 
   useEffect(() => {
-    if (!entered || !activeNoteId || !dbRef.current || !ownerKey) {
+    if (!entered || !activeNoteId || !dbReady || !dbRef.current || !ownerKey) {
       setNoteExpiredCount(0);
       return;
     }
@@ -490,7 +543,7 @@ export default function App() {
       unsubMsgs();
       unsubNotices();
     };
-  }, [entered, activeNoteId, ownerKey, nowTick]);
+  }, [entered, activeNoteId, dbReady, ownerKey, nowTick]);
 
   useEffect(() => {
     if (activeNoteId && noteBottomRef.current)
@@ -515,13 +568,14 @@ export default function App() {
   }
 
   function recordLoginLog(userKey, displayNick, outcome) {
-    if (!dbRef.current) return;
-    push(ref(dbRef.current, `${DB_ROOT}/login_logs`), {
-      userKey,
-      nickname: displayNick,
-      outcome,
-      ts: Date.now(),
-    });
+    runDbWrite((db) =>
+      push(ref(db, `${DB_ROOT}/login_logs`), {
+        userKey,
+        nickname: displayNick,
+        outcome,
+        ts: Date.now(),
+      })
+    );
   }
 
   function handleEnter(e) {
@@ -543,8 +597,7 @@ export default function App() {
           `${STORAGE_PREFIX}fd_auth`,
           JSON.stringify(rec)
         );
-        if (dbRef.current)
-          set(ref(dbRef.current, `${DB_ROOT}/admin_config/fd`), rec);
+        runDbWrite((db) => set(ref(db, `${DB_ROOT}/admin_config/fd`), rec));
       } else if (incomingHash !== storedFdAuth.passwordHash) {
         return resetToCleanLogin();
       }
@@ -561,19 +614,16 @@ export default function App() {
     const incomingHash = hashSecret(pass);
     const existingRecord = usersRegistry[userKey];
 
-    // Engellenmiş kullanıcı giriş yapamaz
     if (existingRecord?.status === "blocked") {
       recordLoginLog(userKey, cleanNick, "blocked");
       return resetToCleanLogin();
     }
 
-    // Kayıtlı şifre varsa kontrol et
     const savedHash = existingRecord?.passwordHash || userPasswords[userKey];
     if (savedHash && savedHash !== incomingHash) {
       return resetToCleanLogin();
     }
 
-    // İlk giriş: FD onayı bekle (onaylanmadan siteye giremez)
     if (!existingRecord) {
       const now = Date.now();
       const pendingRecord = {
@@ -584,9 +634,10 @@ export default function App() {
         lastLoginAt: now,
       };
       setUserPasswords((prev) => ({ ...prev, [userKey]: incomingHash }));
-      if (dbRef.current) {
-        set(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), pendingRecord);
-      }
+      setUsersRegistry((prev) => ({ ...prev, [userKey]: pendingRecord }));
+      runDbWrite((db) =>
+        set(ref(db, `${DB_ROOT}/users_registry/${userKey}`), pendingRecord)
+      );
       recordLoginLog(userKey, cleanNick, "pending");
       return resetToCleanLogin();
     }
@@ -597,11 +648,11 @@ export default function App() {
     }
 
     setUserPasswords((prev) => ({ ...prev, [userKey]: incomingHash }));
-    if (dbRef.current) {
-      update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), {
+    runDbWrite((db) =>
+      update(ref(db, `${DB_ROOT}/users_registry/${userKey}`), {
         lastLoginAt: Date.now(),
-      });
-    }
+      })
+    );
     recordLoginLog(userKey, cleanNick, "approved");
 
     setPasswordInput("");
@@ -612,29 +663,50 @@ export default function App() {
   }
 
   function handleApproveUser(userKey) {
-    if (!dbRef.current || !userKey) return;
-    update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), {
-      status: "approved",
-      approvedAt: Date.now(),
-    });
+    if (!userKey) return;
+    setUsersRegistry((prev) =>
+      prev[userKey]
+        ? { ...prev, [userKey]: { ...prev[userKey], status: "approved", approvedAt: Date.now() } }
+        : prev
+    );
+    runDbWrite((db) =>
+      update(ref(db, `${DB_ROOT}/users_registry/${userKey}`), {
+        status: "approved",
+        approvedAt: Date.now(),
+      })
+    );
     setToast("Kullanıcı onaylandı.");
   }
 
   function handleBlockUser(userKey) {
-    if (!dbRef.current || !userKey) return;
-    update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), {
-      status: "blocked",
-      blockedAt: Date.now(),
-    });
+    if (!userKey) return;
+    setUsersRegistry((prev) =>
+      prev[userKey]
+        ? { ...prev, [userKey]: { ...prev[userKey], status: "blocked", blockedAt: Date.now() } }
+        : prev
+    );
+    runDbWrite((db) =>
+      update(ref(db, `${DB_ROOT}/users_registry/${userKey}`), {
+        status: "blocked",
+        blockedAt: Date.now(),
+      })
+    );
     setToast("Kullanıcı engellendi.");
   }
 
   function handleUnblockUser(userKey) {
-    if (!dbRef.current || !userKey) return;
-    update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), {
-      status: "approved",
-      blockedAt: null,
-    });
+    if (!userKey) return;
+    setUsersRegistry((prev) =>
+      prev[userKey]
+        ? { ...prev, [userKey]: { ...prev[userKey], status: "approved", blockedAt: null } }
+        : prev
+    );
+    runDbWrite((db) =>
+      update(ref(db, `${DB_ROOT}/users_registry/${userKey}`), {
+        status: "approved",
+        blockedAt: null,
+      })
+    );
     setToast("Engel kaldırıldı.");
   }
 
@@ -663,8 +735,11 @@ export default function App() {
       updatedAt: now,
     };
     setNotes((prev) => [note, ...prev]);
-    if (dbRef.current && ownerKey)
-      set(ref(dbRef.current, `${DB_ROOT}/notes/${ownerKey}/${note.id}`), note);
+    if (ownerKey) {
+      runDbWrite((db) =>
+        set(ref(db, `${DB_ROOT}/notes/${ownerKey}/${note.id}`), note)
+      );
+    }
     setNewNoteTitle("");
     setNewNoteModalOpen(false);
     setSecretUnlocked(false);
@@ -680,17 +755,12 @@ export default function App() {
       return next;
     });
     if (activeNoteId === noteId) setActiveNoteId(null);
-    if (dbRef.current && ownerKey) {
-      remove(ref(dbRef.current, `${DB_ROOT}/notes/${ownerKey}/${noteId}`));
-      remove(
-        ref(dbRef.current, `${DB_ROOT}/note_messages/${ownerKey}/${noteId}`)
-      );
-      remove(
-        ref(
-          dbRef.current,
-          `${DB_ROOT}/note_expired_notices/${ownerKey}/${noteId}`
-        )
-      );
+    if (ownerKey) {
+      runDbWrite((db) => {
+        remove(ref(db, `${DB_ROOT}/notes/${ownerKey}/${noteId}`));
+        remove(ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${noteId}`));
+        remove(ref(db, `${DB_ROOT}/note_expired_notices/${ownerKey}/${noteId}`));
+      });
     }
     setToast("Not silindi.");
   }
@@ -702,19 +772,13 @@ export default function App() {
         delete next[activeNoteId];
         return next;
       });
-      if (dbRef.current && ownerKey) {
-        remove(
-          ref(
-            dbRef.current,
-            `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`
-          )
-        );
-        remove(
-          ref(
-            dbRef.current,
-            `${DB_ROOT}/note_expired_notices/${ownerKey}/${activeNoteId}`
-          )
-        );
+      if (ownerKey) {
+        runDbWrite((db) => {
+          remove(ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`));
+          remove(
+            ref(db, `${DB_ROOT}/note_expired_notices/${ownerKey}/${activeNoteId}`)
+          );
+        });
       }
       setToast("Not kapatılırken temizlendi.");
     }
@@ -745,28 +809,18 @@ export default function App() {
           : n
       )
     );
-    if (dbRef.current && ownerKey) {
-      push(
-        ref(
-          dbRef.current,
-          `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`
-        ),
-        msg
-      );
-      set(
-        ref(
-          dbRef.current,
-          `${DB_ROOT}/notes/${ownerKey}/${activeNoteId}/updatedAt`
-        ),
-        now
-      );
-      set(
-        ref(
-          dbRef.current,
-          `${DB_ROOT}/notes/${ownerKey}/${activeNoteId}/lastPreview`
-        ),
-        clean
-      );
+    if (ownerKey) {
+      runDbWrite((db) => {
+        push(
+          ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`),
+          msg
+        );
+        set(ref(db, `${DB_ROOT}/notes/${ownerKey}/${activeNoteId}/updatedAt`), now);
+        set(
+          ref(db, `${DB_ROOT}/notes/${ownerKey}/${activeNoteId}/lastPreview`),
+          clean
+        );
+      });
     }
   }
 
@@ -779,13 +833,16 @@ export default function App() {
         (item) => (item.fbKey || item.id) !== key
       ),
     }));
-    if (dbRef.current && ownerKey && msg.fbKey)
-      remove(
-        ref(
-          dbRef.current,
-          `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}/${msg.fbKey}`
+    if (ownerKey && msg.fbKey) {
+      runDbWrite((db) =>
+        remove(
+          ref(
+            db,
+            `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}/${msg.fbKey}`
+          )
         )
       );
+    }
     setToast("Mesaj silindi.");
   }
 
@@ -796,19 +853,13 @@ export default function App() {
       delete next[activeNoteId];
       return next;
     });
-    if (dbRef.current && ownerKey) {
-      remove(
-        ref(
-          dbRef.current,
-          `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`
-        )
-      );
-      remove(
-        ref(
-          dbRef.current,
-          `${DB_ROOT}/note_expired_notices/${ownerKey}/${activeNoteId}`
-        )
-      );
+    if (ownerKey) {
+      runDbWrite((db) => {
+        remove(ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`));
+        remove(
+          ref(db, `${DB_ROOT}/note_expired_notices/${ownerKey}/${activeNoteId}`)
+        );
+      });
     }
     setNoteExpiredCount(0);
     setToast("Temizlendi.");
@@ -831,8 +882,9 @@ export default function App() {
         `${STORAGE_PREFIX}secret_room_auth`,
         JSON.stringify(rec)
       );
-      if (dbRef.current)
-        set(ref(dbRef.current, `${DB_ROOT}/secret_room_config`), rec);
+      runDbWrite((db) =>
+        set(ref(db, `${DB_ROOT}/secret_room_config`), rec)
+      );
       setActiveNoteId(null);
       setSecretUnlocked(true);
       setSecretModalOpen(false);
@@ -856,29 +908,36 @@ export default function App() {
     const clean = secretInput.trim();
     setSecretInput("");
     const msg = {
-      id: "sec_" + Date.now(),
+      id: "sec_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
       senderId: myId,
       senderName: myDisplayNick,
       text: clean,
       ts: Date.now(),
     };
-    if (dbRef.current)
-      push(ref(dbRef.current, `${DB_ROOT}/secret_room/messages`), msg);
-    else setSecretMessages((prev) => [...prev.slice(-149), msg]);
+    setSecretMessages((prev) => [...prev.slice(-149), msg]);
+    runDbWrite((db) =>
+      push(ref(db, `${DB_ROOT}/secret_room/messages`), msg)
+    );
   }
 
   function handleDeleteSecretMsg(msg) {
     const key = msg.fbKey || msg.id;
-    if (key && dbRef.current) {
+    if (key) {
       if (!msg.ts || Date.now() - Number(msg.ts) < ONE_HOUR_MS) {
-        set(
-          ref(
-            dbRef.current,
-            `${DB_ROOT}/secret_room/messages/${key}/deletedFor/${myId}`
-          ),
-          true
+        runDbWrite((db) =>
+          set(
+            ref(
+              db,
+              `${DB_ROOT}/secret_room/messages/${key}/deletedFor/${myId}`
+            ),
+            true
+          )
         );
-      } else remove(ref(dbRef.current, `${DB_ROOT}/secret_room/messages/${key}`));
+      } else {
+        runDbWrite((db) =>
+          remove(ref(db, `${DB_ROOT}/secret_room/messages/${key}`))
+        );
+      }
     }
     setSecretMessages((prev) =>
       prev.filter((item) => (item.fbKey || item.id) !== key)
@@ -887,10 +946,10 @@ export default function App() {
   }
 
   function handleClearSecretRoom() {
-    if (dbRef.current) {
-      remove(ref(dbRef.current, `${DB_ROOT}/secret_room/messages`));
-      remove(ref(dbRef.current, `${DB_ROOT}/secret_room/expired_notices`));
-    }
+    runDbWrite((db) => {
+      remove(ref(db, `${DB_ROOT}/secret_room/messages`));
+      remove(ref(db, `${DB_ROOT}/secret_room/expired_notices`));
+    });
     setSecretMessages([]);
     setSecretExpiredCount(0);
     setToast("Temizlendi.");
