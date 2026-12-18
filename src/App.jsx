@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { initializeApp, getApps } from "firebase/app";
-import { getDatabase, ref, set, push, onValue, remove } from "firebase/database";
+import { getDatabase, ref, set, push, onValue, remove, update } from "firebase/database";
 import {
   Send,
   LogOut,
@@ -17,6 +17,10 @@ import {
   KeyRound,
   Plus,
   FileText,
+  Shield,
+  Ban,
+  UserCheck,
+  Clock,
 } from "lucide-react";
 
 const FALLBACK_FIREBASE_CONFIG = {
@@ -118,6 +122,20 @@ function formatClock(ts) {
   }
 }
 
+function formatDateTime(ts) {
+  if (!ts) return "";
+  try {
+    return new Date(Number(ts)).toLocaleString("tr-TR", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
 export default function App() {
   const [nickname, setNickname] = useState("");
   const [activeSessionNick, setActiveSessionNick] = useState("");
@@ -209,6 +227,11 @@ export default function App() {
   const [newNoteModalOpen, setNewNoteModalOpen] = useState(false);
   const [newNoteTitle, setNewNoteTitle] = useState("");
 
+  // FD Yönetici Paneli state'leri
+  const [adminPanelOpen, setAdminPanelOpen] = useState(false);
+  const [usersRegistry, setUsersRegistry] = useState({});
+  const [loginLogs, setLoginLogs] = useState([]);
+
   const dbRef = useRef(null);
   const noteBottomRef = useRef(null);
   const secretBottomRef = useRef(null);
@@ -241,6 +264,22 @@ export default function App() {
       .sort((a, b) => (a.ts || 0) - (b.ts || 0))
       .slice(-150);
   }, [activeNoteId, noteMessagesMap, nowTick]);
+
+  const pendingUsers = useMemo(
+    () =>
+      Object.entries(usersRegistry)
+        .filter(([, u]) => u && u.status === "pending")
+        .sort((a, b) => Number(b[1]?.requestedAt || 0) - Number(a[1]?.requestedAt || 0)),
+    [usersRegistry]
+  );
+
+  const managedUsers = useMemo(
+    () =>
+      Object.entries(usersRegistry)
+        .filter(([, u]) => u && u.status !== "pending")
+        .sort((a, b) => Number(b[1]?.lastLoginAt || 0) - Number(a[1]?.lastLoginAt || 0)),
+    [usersRegistry]
+  );
 
   useEffect(() => {
     const t = setInterval(() => setNowTick(Date.now()), 30000);
@@ -320,9 +359,28 @@ export default function App() {
         }
       }
     );
+    const unsubUsers = onValue(
+      ref(dbRef.current, `${DB_ROOT}/users_registry`),
+      (snap) => {
+        setUsersRegistry(snap.val() || {});
+      }
+    );
+    const unsubLogs = onValue(
+      ref(dbRef.current, `${DB_ROOT}/login_logs`),
+      (snap) => {
+        const val = snap.val() || {};
+        const list = Object.entries(val)
+          .map(([id, item]) => ({ id, ...item }))
+          .sort((a, b) => Number(b?.ts || 0) - Number(a?.ts || 0))
+          .slice(0, 100);
+        setLoginLogs(list);
+      }
+    );
     return () => {
       unsubFd();
       unsubSec();
+      unsubUsers();
+      unsubLogs();
     };
   }, []);
 
@@ -444,6 +502,7 @@ export default function App() {
     setNickname("");
     setPasswordInput("");
     setIsFdAuthenticated(false);
+    setAdminPanelOpen(false);
     setSecretModalOpen(false);
     setSecretPassInput("");
     setSecretPassConfirm("");
@@ -453,6 +512,16 @@ export default function App() {
     setSecretUnlocked(false);
     setDrawerOpen(false);
     setEntered(false);
+  }
+
+  function recordLoginLog(userKey, displayNick, outcome) {
+    if (!dbRef.current) return;
+    push(ref(dbRef.current, `${DB_ROOT}/login_logs`), {
+      userKey,
+      nickname: displayNick,
+      outcome,
+      ts: Date.now(),
+    });
   }
 
   function handleEnter(e) {
@@ -479,6 +548,7 @@ export default function App() {
       } else if (incomingHash !== storedFdAuth.passwordHash) {
         return resetToCleanLogin();
       }
+      recordLoginLog("fd", "FD", "approved");
       setPasswordInput("");
       setNickname("");
       setActiveSessionNick("FD");
@@ -489,16 +559,83 @@ export default function App() {
 
     const userKey = normalizeNick(cleanNick);
     const incomingHash = hashSecret(pass);
-    if (userPasswords[userKey] && userPasswords[userKey] !== incomingHash)
+    const existingRecord = usersRegistry[userKey];
+
+    // Engellenmiş kullanıcı giriş yapamaz
+    if (existingRecord?.status === "blocked") {
+      recordLoginLog(userKey, cleanNick, "blocked");
       return resetToCleanLogin();
-    if (!userPasswords[userKey])
+    }
+
+    // Kayıtlı şifre varsa kontrol et
+    const savedHash = existingRecord?.passwordHash || userPasswords[userKey];
+    if (savedHash && savedHash !== incomingHash) {
+      return resetToCleanLogin();
+    }
+
+    // İlk giriş: FD onayı bekle (onaylanmadan siteye giremez)
+    if (!existingRecord) {
+      const now = Date.now();
+      const pendingRecord = {
+        nickname: cleanNick,
+        passwordHash: incomingHash,
+        status: "pending",
+        requestedAt: now,
+        lastLoginAt: now,
+      };
       setUserPasswords((prev) => ({ ...prev, [userKey]: incomingHash }));
+      if (dbRef.current) {
+        set(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), pendingRecord);
+      }
+      recordLoginLog(userKey, cleanNick, "pending");
+      return resetToCleanLogin();
+    }
+
+    if (existingRecord.status !== "approved") {
+      recordLoginLog(userKey, cleanNick, "pending");
+      return resetToCleanLogin();
+    }
+
+    setUserPasswords((prev) => ({ ...prev, [userKey]: incomingHash }));
+    if (dbRef.current) {
+      update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), {
+        lastLoginAt: Date.now(),
+      });
+    }
+    recordLoginLog(userKey, cleanNick, "approved");
 
     setPasswordInput("");
     setNickname("");
     setIsFdAuthenticated(false);
     setActiveSessionNick(cleanNick);
     setEntered(true);
+  }
+
+  function handleApproveUser(userKey) {
+    if (!dbRef.current || !userKey) return;
+    update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), {
+      status: "approved",
+      approvedAt: Date.now(),
+    });
+    setToast("Kullanıcı onaylandı.");
+  }
+
+  function handleBlockUser(userKey) {
+    if (!dbRef.current || !userKey) return;
+    update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), {
+      status: "blocked",
+      blockedAt: Date.now(),
+    });
+    setToast("Kullanıcı engellendi.");
+  }
+
+  function handleUnblockUser(userKey) {
+    if (!dbRef.current || !userKey) return;
+    update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), {
+      status: "approved",
+      blockedAt: null,
+    });
+    setToast("Engel kaldırıldı.");
   }
 
   function handleCopyInvite() {
@@ -863,6 +1000,22 @@ export default function App() {
               )}
             </div>
             <div className="flex items-center gap-1 shrink-0">
+              {isFdAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setAdminPanelOpen(true)}
+                  className="relative px-2 py-1 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 text-xs font-semibold inline-flex items-center gap-1"
+                  title="FD Yönetici Paneli"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Panel</span>
+                  {pendingUsers.length > 0 && (
+                    <span className="px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                      {pendingUsers.length}
+                    </span>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1269,6 +1422,26 @@ export default function App() {
               </div>
             </div>
             <div className="flex-1 py-1.5 space-y-0.5 text-sm">
+              {isFdAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    setAdminPanelOpen(true);
+                  }}
+                  className={`w-full px-4 py-2.5 flex items-center justify-between font-medium text-left text-amber-300 ${tg.hover}`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Shield className="w-4 h-4" />
+                    <span>FD Yönetici Paneli</span>
+                  </span>
+                  {pendingUsers.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                      {pendingUsers.length}
+                    </span>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1316,6 +1489,160 @@ export default function App() {
                 <LogOut className="w-4 h-4" />
                 <span>Çıkış</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isFdAdmin && adminPanelOpen && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-3">
+          <div
+            className={`w-full max-w-lg max-h-[88dvh] ${tg.panel} rounded-2xl border ${tg.divider} shadow-2xl flex flex-col overflow-hidden`}
+          >
+            <div
+              className={`px-4 py-3 ${tg.header} flex items-center justify-between shrink-0`}
+            >
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Shield className="w-4 h-4 text-amber-400" />
+                <span>FD Yönetici Paneli</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminPanelOpen(false)}
+                className="p-1 rounded-full hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs">
+              <section className="space-y-2">
+                <div className="font-bold text-amber-300 uppercase tracking-wide">
+                  Onay Bekleyenler ({pendingUsers.length})
+                </div>
+                {pendingUsers.length === 0 ? (
+                  <div className={`p-3 rounded-xl bg-[#0e1621] ${tg.muted}`}>
+                    Bekleyen kullanıcı yok.
+                  </div>
+                ) : (
+                  pendingUsers.map(([userKey, u]) => (
+                    <div
+                      key={userKey}
+                      className="p-3 rounded-xl bg-[#0e1621] border border-white/10 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm truncate">
+                          {u.nickname || userKey}
+                        </div>
+                        <div className={tg.muted}>
+                          İlk giriş: {formatDateTime(u.requestedAt)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleApproveUser(userKey)}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1"
+                        >
+                          <UserCheck className="w-3.5 h-3.5" />
+                          <span>Onayla</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleBlockUser(userKey)}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold inline-flex items-center gap-1"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>Engelle</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </section>
+
+              <section className="space-y-2">
+                <div className="font-bold text-sky-300 uppercase tracking-wide">
+                  Kullanıcılar ({managedUsers.length})
+                </div>
+                {managedUsers.length === 0 ? (
+                  <div className={`p-3 rounded-xl bg-[#0e1621] ${tg.muted}`}>
+                    Kayıtlı kullanıcı yok.
+                  </div>
+                ) : (
+                  managedUsers.map(([userKey, u]) => {
+                    const isBlocked = u.status === "blocked";
+                    return (
+                      <div
+                        key={userKey}
+                        className="p-3 rounded-xl bg-[#0e1621] border border-white/10 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-sm truncate">
+                            {u.nickname || userKey}
+                          </div>
+                          <div className={tg.muted}>
+                            Durum: {isBlocked ? "Engelli" : "Onaylı"} • Son:{" "}
+                            {formatDateTime(u.lastLoginAt)}
+                          </div>
+                        </div>
+                        {isBlocked ? (
+                          <button
+                            type="button"
+                            onClick={() => handleUnblockUser(userKey)}
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold shrink-0"
+                          >
+                            Engeli Kaldır
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleBlockUser(userKey)}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold shrink-0"
+                          >
+                            Engelle
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </section>
+
+              <section className="space-y-2">
+                <div className="font-bold text-emerald-300 uppercase tracking-wide flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Giriş Saatleri</span>
+                </div>
+                {loginLogs.length === 0 ? (
+                  <div className={`p-3 rounded-xl bg-[#0e1621] ${tg.muted}`}>
+                    Henüz giriş kaydı yok.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {loginLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="px-3 py-2 rounded-lg bg-[#0e1621] flex items-center justify-between gap-2"
+                      >
+                        <span className="font-semibold truncate">
+                          {log.nickname || log.userKey}
+                        </span>
+                        <span className={tg.muted}>
+                          {log.outcome === "approved"
+                            ? "Girdi"
+                            : log.outcome === "blocked"
+                            ? "Engelli"
+                            : "Onay Bekliyor"}
+                        </span>
+                        <span className="shrink-0">
+                          {formatDateTime(log.ts)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
           </div>
         </div>
