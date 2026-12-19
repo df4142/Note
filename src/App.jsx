@@ -198,7 +198,20 @@ export default function App() {
   const [secretPassInput, setSecretPassInput] = useState("");
   const [secretPassConfirm, setSecretPassConfirm] = useState("");
   const [secretUnlocked, setSecretUnlocked] = useState(false);
-  const [secretMessages, setSecretMessages] = useState([]);
+  const [secretMessages, setSecretMessages] = useState(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const saved = JSON.parse(
+        window.localStorage.getItem(`${STORAGE_PREFIX}secret_room_msgs_v1`) ||
+          "[]"
+      );
+      if (!Array.isArray(saved)) return [];
+      const cutoff = Date.now() - ONE_HOUR_MS;
+      return saved.filter((m) => !m?.ts || Number(m.ts) >= cutoff);
+    } catch {
+      return [];
+    }
+  });
   const [secretExpiredCount, setSecretExpiredCount] = useState(0);
   const [secretInput, setSecretInput] = useState("");
   const [selectedSecretMsgId, setSelectedSecretMsgId] = useState(null);
@@ -341,6 +354,17 @@ export default function App() {
         JSON.stringify(noteMessagesMap)
       );
   }, [noteMessagesMap]);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const cutoff = Date.now() - ONE_HOUR_MS;
+    const active = secretMessages.filter(
+      (m) => !m?.ts || Number(m.ts) >= cutoff
+    );
+    window.localStorage.setItem(
+      `${STORAGE_PREFIX}secret_room_msgs_v1`,
+      JSON.stringify(active)
+    );
+  }, [secretMessages]);
 
   useEffect(() => {
     if (!FIREBASE_CONFIG || !FIREBASE_CONFIG.databaseURL) return;
@@ -482,7 +506,10 @@ export default function App() {
         )
         .slice(-150);
       setSecretMessages((prev) => {
-        const localPending = prev.filter(
+        const prevActive = prev.filter(
+          (p) => !p?.ts || Date.now() - Number(p.ts) < ONE_HOUR_MS
+        );
+        const localPending = prevActive.filter(
           (p) =>
             String(p.id || "").startsWith("sec_") &&
             !remoteList.some((r) => r.id === p.id)
@@ -510,7 +537,6 @@ export default function App() {
       secretBottomRef.current.scrollIntoView({ behavior: "smooth" });
   }, [secretMessages, secretUnlocked]);
 
-  // Not mesajları zaman aşımıyla silinmez; sadece silme butonuyla veya kapatınca silinir
   useEffect(() => {
     if (!entered || !activeNoteId || !dbReady || !dbRef.current || !ownerKey) {
       return;
@@ -810,7 +836,12 @@ export default function App() {
     setNotes((prev) =>
       prev.map((n) =>
         n.id === activeNoteId
-          ? { ...n, updatedAt: now, lastPreview: clean, authorName: myDisplayNick }
+          ? {
+              ...n,
+              updatedAt: now,
+              lastPreview: clean,
+              authorName: myDisplayNick,
+            }
           : n
       )
     );
@@ -967,6 +998,9 @@ export default function App() {
       remove(ref(db, `${DB_ROOT}/secret_room/messages`));
       remove(ref(db, `${DB_ROOT}/secret_room/expired_notices`));
     });
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(`${STORAGE_PREFIX}secret_room_msgs_v1`);
+    }
     setSecretMessages([]);
     setSecretExpiredCount(0);
     setSelectedSecretMsgId(null);
