@@ -195,6 +195,7 @@ export default function App() {
     }
   });
   const [secretModalOpen, setSecretModalOpen] = useState(false);
+  const [secretModalMode, setSecretModalMode] = useState("verify"); // "verify" | "set"
   const [secretPassInput, setSecretPassInput] = useState("");
   const [secretPassConfirm, setSecretPassConfirm] = useState("");
   const [secretUnlocked, setSecretUnlocked] = useState(false);
@@ -428,9 +429,8 @@ export default function App() {
       ref(dbRef.current, `${DB_ROOT}/users_registry`),
       (snap) => {
         const val = snap.val();
-        if (val && typeof val === "object") {
-          setUsersRegistry(val);
-        }
+        // Sunucu tek doğruluk kaynağı: cihazlar arası tutarsızlığı önlemek için doğrudan senkronize et
+        setUsersRegistry(val && typeof val === "object" ? val : {});
       }
     );
     const unsubLogs = onValue(
@@ -902,11 +902,13 @@ export default function App() {
     const pass = secretPassInput.trim();
     if (pass.length < 4) return resetToCleanLogin();
     const incomingHash = hashSecret(pass);
-    if (!storedSecretAuth?.passwordHash) {
+
+    // Yalnızca FD şifre oluşturabilir / güncelleyebilir
+    if (isFdAdmin && (secretModalMode === "set" || !storedSecretAuth?.passwordHash)) {
       if (secretPassConfirm.trim() !== pass) return resetToCleanLogin();
       const rec = {
         passwordHash: incomingHash,
-        createdBy: myDisplayNick,
+        createdBy: "FD",
         createdAt: Date.now(),
       };
       setStoredSecretAuth(rec);
@@ -925,8 +927,11 @@ export default function App() {
       setToast("Şifre güncellendi.");
       return;
     }
-    if (incomingHash !== storedSecretAuth.passwordHash)
+
+    // Normal kullanıcı veya FD doğrulama: şifre yoksa ya da hatalıysa giriş ekranına dön
+    if (!storedSecretAuth?.passwordHash || incomingHash !== storedSecretAuth.passwordHash) {
       return resetToCleanLogin();
+    }
     setActiveNoteId(null);
     setSecretUnlocked(true);
     setSecretModalOpen(false);
@@ -1582,6 +1587,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setDrawerOpen(false);
+                  setSecretModalMode(isFdAdmin && !storedSecretAuth?.passwordHash ? "set" : "verify");
                   setSecretPassInput("");
                   setSecretPassConfirm("");
                   setSecretModalOpen(true);
@@ -1591,6 +1597,22 @@ export default function App() {
                 <KeyRound className={`w-4 h-4 ${tg.muted}`} />
                 <span>Şifre Değiştir</span>
               </button>
+              {isFdAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    setSecretModalMode("set");
+                    setSecretPassInput("");
+                    setSecretPassConfirm("");
+                    setSecretModalOpen(true);
+                  }}
+                  className={`w-full px-4 py-2.5 flex items-center gap-3 font-medium text-left text-amber-300 ${tg.hover}`}
+                >
+                  <Shield className="w-4 h-4" />
+                  <span>Yeni Oda Şifresi Belirle</span>
+                </button>
+              )}
               <label
                 className={`w-full px-4 py-2.5 flex items-center justify-between cursor-pointer ${tg.hover}`}
               >
@@ -1836,7 +1858,11 @@ export default function App() {
             >
               <div className="flex items-center gap-2 font-bold text-sm">
                 <KeyRound className="w-4 h-4" />
-                <span>Şifre Değiştir</span>
+                <span>
+                  {isFdAdmin && secretModalMode === "set"
+                    ? "Yeni Oda Şifresi Belirle"
+                    : "Şifre Değiştir"}
+                </span>
               </div>
               <button
                 type="button"
@@ -1848,9 +1874,9 @@ export default function App() {
             </div>
             <form onSubmit={handleVerifySecretPass} className="p-4 space-y-3">
               <p className={`text-xs ${tg.muted}`}>
-                {storedSecretAuth?.passwordHash
-                  ? "Devam etmek için şifreyi gir."
-                  : "Yeni şifre belirle."}
+                {isFdAdmin && secretModalMode === "set"
+                  ? "Yalnızca FD için yeni oda şifresi belirle."
+                  : "Devam etmek için şifreyi gir."}
               </p>
               <input
                 type="password"
@@ -1860,7 +1886,7 @@ export default function App() {
                 placeholder="Şifre (min 4 karakter)"
                 className={`w-full px-3.5 py-2 rounded-lg text-sm outline-none ${tg.input}`}
               />
-              {!storedSecretAuth?.passwordHash && (
+              {isFdAdmin && secretModalMode === "set" && (
                 <input
                   type="password"
                   value={secretPassConfirm}
