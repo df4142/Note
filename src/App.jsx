@@ -40,9 +40,9 @@ const FIREBASE_CONFIG =
     ? window.__FIREBASE_CONFIG__
     : FALLBACK_FIREBASE_CONFIG;
 
-const STORAGE_PREFIX = "note_app_";
+const STORAGE_PREFIX = "note_v2_";
 const DB_ROOT = "note_app";
-const SHARED_NOTES_KEY = "shared";
+const SHARED_KEY = "shared";
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
 const DARK_THEME = {
@@ -142,151 +142,87 @@ export default function App() {
   const [nickname, setNickname] = useState("");
   const [activeSessionNick, setActiveSessionNick] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
-  const [autoClearOnClose, setAutoClearOnClose] = useState(() =>
-    typeof window !== "undefined" &&
-    window.localStorage.getItem(`${STORAGE_PREFIX}auto_clear_dm`) === "1"
-  );
-  const [storedFdAuth, setStoredFdAuth] = useState(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      return JSON.parse(
-        window.localStorage.getItem(`${STORAGE_PREFIX}fd_auth`) || "null"
-      );
-    } catch {
-      return null;
-    }
-  });
-  const [userPasswords, setUserPasswords] = useState(() => {
-    if (typeof window === "undefined") return {};
-    try {
-      return JSON.parse(
-        window.localStorage.getItem(`${STORAGE_PREFIX}user_pass`) || "{}"
-      );
-    } catch {
-      return {};
-    }
-  });
   const [isFdAuthenticated, setIsFdAuthenticated] = useState(false);
   const [entered, setEntered] = useState(false);
 
-  const [myId] = useState(() => {
-    if (typeof window === "undefined") return "note_guest";
-    const existing = window.localStorage.getItem(`${STORAGE_PREFIX}uid`);
-    if (existing) return existing;
-    const created = "note_" + Math.random().toString(36).slice(2, 9);
-    window.localStorage.setItem(`${STORAGE_PREFIX}uid`, created);
-    return created;
-  });
+  const [autoClearOnClose, setAutoClearOnClose] = useState(() =>
+    typeof window !== "undefined" &&
+    window.localStorage.getItem(`${STORAGE_PREFIX}auto_clear`) === "1"
+  );
 
-  const [toast, setToast] = useState("");
-  const [copiedInvite, setCopiedInvite] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [storedFdAuth, setStoredFdAuth] = useState(null);
+  const [storedSecretAuth, setStoredSecretAuth] = useState(null);
+  const [usersRegistry, setUsersRegistry] = useState({});
+  const [loginLogs, setLoginLogs] = useState([]);
 
-  const [storedSecretAuth, setStoredSecretAuth] = useState(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      return JSON.parse(
-        window.localStorage.getItem(`${STORAGE_PREFIX}secret_room_auth`) ||
-          "null"
-      );
-    } catch {
-      return null;
-    }
-  });
+  const [notes, setNotes] = useState([]);
+  const [activeNoteId, setActiveNoteId] = useState(null);
+  const [noteMessagesMap, setNoteMessagesMap] = useState({});
+  const [noteInput, setNoteInput] = useState("");
+  const [newNoteModalOpen, setNewNoteModalOpen] = useState(false);
+  const [newNoteTitle, setNewNoteTitle] = useState("");
+
   const [secretModalOpen, setSecretModalOpen] = useState(false);
   const [secretModalMode, setSecretModalMode] = useState("verify");
   const [secretPassInput, setSecretPassInput] = useState("");
   const [secretPassConfirm, setSecretPassConfirm] = useState("");
   const [secretUnlocked, setSecretUnlocked] = useState(false);
-  const [secretMessages, setSecretMessages] = useState(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const saved = JSON.parse(
-        window.localStorage.getItem(`${STORAGE_PREFIX}secret_room_msgs_v1`) ||
-          "[]"
-      );
-      if (!Array.isArray(saved)) return [];
-      const cutoff = Date.now() - ONE_HOUR_MS;
-      return saved.filter((m) => !m?.ts || Number(m.ts) >= cutoff);
-    } catch {
-      return [];
-    }
-  });
+  const [secretMessages, setSecretMessages] = useState([]);
   const [secretExpiredCount, setSecretExpiredCount] = useState(0);
   const [secretInput, setSecretInput] = useState("");
   const [selectedSecretMsgId, setSelectedSecretMsgId] = useState(null);
 
-  const [notes, setNotes] = useState(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      return JSON.parse(
-        window.localStorage.getItem(`${STORAGE_PREFIX}notes_v1`) || "[]"
-      );
-    } catch {
-      return [];
-    }
-  });
-  const [activeNoteId, setActiveNoteId] = useState(null);
-  const [noteMessagesMap, setNoteMessagesMap] = useState(() => {
-    if (typeof window === "undefined") return {};
-    try {
-      return JSON.parse(
-        window.localStorage.getItem(`${STORAGE_PREFIX}note_msgs_v1`) || "{}"
-      );
-    } catch {
-      return {};
-    }
-  });
-  const [noteInput, setNoteInput] = useState("");
-  const [newNoteModalOpen, setNewNoteModalOpen] = useState(false);
-  const [newNoteTitle, setNewNoteTitle] = useState("");
-
   const [adminPanelOpen, setAdminPanelOpen] = useState(false);
-  const [usersRegistry, setUsersRegistry] = useState(() => {
-    if (typeof window === "undefined") return {};
-    try {
-      return JSON.parse(
-        window.localStorage.getItem(`${STORAGE_PREFIX}users_registry`) || "{}"
-      );
-    } catch {
-      return {};
-    }
-  });
-  const [loginLogs, setLoginLogs] = useState([]);
-
+  const [searchQuery, setSearchQuery] = useState("");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [toast, setToast] = useState("");
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [dbReady, setDbReady] = useState(false);
+  const [dbError, setDbError] = useState("");
+
   const dbRef = useRef(null);
   const noteBottomRef = useRef(null);
   const secretBottomRef = useRef(null);
   const purgeInFlightRef = useRef(new Set());
-  const pendingSyncRef = useRef([]);
 
   const tg = DARK_THEME;
   const effectiveNick = entered ? activeSessionNick : nickname;
   const isFdAdmin =
     entered && isReservedFdName(effectiveNick) && isFdAuthenticated;
   const myDisplayNick = isFdAdmin ? "FD" : effectiveNick.trim() || "Kullanıcı";
+  const myActorKey = isFdAdmin ? "fd" : normalizeNick(activeSessionNick);
+
+  function showToast(msg) {
+    setToast(msg);
+  }
+
+  function reportDbError(err) {
+    const code = String(err?.code || err?.message || "");
+    const msg = code.toUpperCase().includes("PERMISSION")
+      ? "Firebase izin hatası (PERMISSION_DENIED). Database Rules kontrol edin."
+      : "Firebase bağlantı hatası oluştu.";
+    setDbError(msg);
+    showToast(msg);
+  }
 
   function canDeleteNote(note) {
-    if (isFdAdmin) return true;
     if (!note) return false;
-    if (note.authorId) return note.authorId === myId;
-    return normalizeNick(note.authorName) === normalizeNick(myDisplayNick);
+    if (isFdAdmin) return true;
+    return Boolean(note.authorKey && note.authorKey === myActorKey);
   }
 
   function canDeleteNoteMsg(msg) {
-    if (isFdAdmin) return true;
     if (!msg) return false;
-    if (msg.senderId) return msg.senderId === myId;
-    return normalizeNick(msg.senderName) === normalizeNick(myDisplayNick);
+    if (isFdAdmin) return true;
+    return Boolean(msg.senderKey && msg.senderKey === myActorKey);
   }
 
   const activeNote = useMemo(
     () => notes.find((n) => n.id === activeNoteId) || null,
     [notes, activeNoteId]
   );
+
   const filteredNotes = useMemo(() => {
     const q = searchQuery.trim().toLocaleLowerCase("tr");
     return notes
@@ -329,125 +265,64 @@ export default function App() {
     const t = setInterval(() => setNowTick(Date.now()), 30000);
     return () => clearInterval(t);
   }, []);
+
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(""), 2600);
+    const t = setTimeout(() => setToast(""), 2800);
     return () => clearTimeout(t);
   }, [toast]);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     window.localStorage.setItem(
-      `${STORAGE_PREFIX}auto_clear_dm`,
+      `${STORAGE_PREFIX}auto_clear`,
       autoClearOnClose ? "1" : "0"
     );
   }, [autoClearOnClose]);
-  useEffect(() => {
-    if (typeof window !== "undefined")
-      window.localStorage.setItem(
-        `${STORAGE_PREFIX}user_pass`,
-        JSON.stringify(userPasswords)
-      );
-  }, [userPasswords]);
-  useEffect(() => {
-    if (typeof window !== "undefined")
-      window.localStorage.setItem(
-        `${STORAGE_PREFIX}users_registry`,
-        JSON.stringify(usersRegistry)
-      );
-  }, [usersRegistry]);
-  useEffect(() => {
-    if (typeof window !== "undefined")
-      window.localStorage.setItem(
-        `${STORAGE_PREFIX}notes_v1`,
-        JSON.stringify(notes)
-      );
-  }, [notes]);
-  useEffect(() => {
-    if (typeof window !== "undefined")
-      window.localStorage.setItem(
-        `${STORAGE_PREFIX}note_msgs_v1`,
-        JSON.stringify(noteMessagesMap)
-      );
-  }, [noteMessagesMap]);
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const cutoff = Date.now() - ONE_HOUR_MS;
-    const active = secretMessages.filter(
-      (m) => !m?.ts || Number(m.ts) >= cutoff
-    );
-    window.localStorage.setItem(
-      `${STORAGE_PREFIX}secret_room_msgs_v1`,
-      JSON.stringify(active)
-    );
-  }, [secretMessages]);
 
   useEffect(() => {
-    if (!FIREBASE_CONFIG || !FIREBASE_CONFIG.databaseURL) return;
+    if (!FIREBASE_CONFIG?.databaseURL) {
+      setDbError("Firebase databaseURL tanımlı değil.");
+      return;
+    }
     try {
       const app = getApps().length
         ? getApps()[0]
         : initializeApp(FIREBASE_CONFIG);
       dbRef.current = getDatabase(app);
       setDbReady(true);
-      if (pendingSyncRef.current.length > 0) {
-        const queue = [...pendingSyncRef.current];
-        pendingSyncRef.current = [];
-        queue.forEach((fn) => fn(dbRef.current));
-      }
     } catch (err) {
-      console.error("Firebase hatası:", err);
+      reportDbError(err);
     }
   }, []);
 
-  function runDbWrite(fn) {
-    if (dbRef.current) {
-      try {
-        fn(dbRef.current);
-      } catch (err) {
-        console.error("DB yazma hatası:", err);
-      }
-    } else {
-      pendingSyncRef.current.push(fn);
-    }
-  }
-
   useEffect(() => {
     if (!dbReady || !dbRef.current) return;
+    const db = dbRef.current;
+
     const unsubFd = onValue(
-      ref(dbRef.current, `${DB_ROOT}/admin_config/fd`),
-      (snap) => {
-        const val = snap.val();
-        if (val?.passwordHash) {
-          setStoredFdAuth(val);
-          window.localStorage.setItem(
-            `${STORAGE_PREFIX}fd_auth`,
-            JSON.stringify(val)
-          );
-        }
-      }
+      ref(db, `${DB_ROOT}/admin_config/fd`),
+      (snap) => setStoredFdAuth(snap.val() || null),
+      reportDbError
     );
+
     const unsubSec = onValue(
-      ref(dbRef.current, `${DB_ROOT}/secret_room_config`),
-      (snap) => {
-        const val = snap.val();
-        if (val?.passwordHash) {
-          setStoredSecretAuth(val);
-          window.localStorage.setItem(
-            `${STORAGE_PREFIX}secret_room_auth`,
-            JSON.stringify(val)
-          );
-        }
-      }
+      ref(db, `${DB_ROOT}/secret_room_config`),
+      (snap) => setStoredSecretAuth(snap.val() || null),
+      reportDbError
     );
+
     const unsubUsers = onValue(
-      ref(dbRef.current, `${DB_ROOT}/users_registry`),
+      ref(db, `${DB_ROOT}/users_registry`),
       (snap) => {
         const val = snap.val();
         setUsersRegistry(val && typeof val === "object" ? val : {});
-      }
+      },
+      reportDbError
     );
+
     const unsubLogs = onValue(
-      ref(dbRef.current, `${DB_ROOT}/login_logs`),
+      ref(db, `${DB_ROOT}/login_logs`),
       (snap) => {
         const val = snap.val() || {};
         const list = Object.entries(val)
@@ -455,8 +330,10 @@ export default function App() {
           .sort((a, b) => Number(b?.ts || 0) - Number(a?.ts || 0))
           .slice(0, 100);
         setLoginLogs(list);
-      }
+      },
+      reportDbError
     );
+
     return () => {
       unsubFd();
       unsubSec();
@@ -468,115 +345,118 @@ export default function App() {
   useEffect(() => {
     if (!entered || !dbReady || !dbRef.current) return;
     return onValue(
-      ref(dbRef.current, `${DB_ROOT}/notes/${SHARED_NOTES_KEY}`),
+      ref(dbRef.current, `${DB_ROOT}/notes/${SHARED_KEY}`),
       (snap) => {
         const val = snap.val() || {};
         const list = Object.entries(val)
           .map(([fbKey, item]) => ({ id: item?.id || fbKey, fbKey, ...item }))
           .filter((n) => n?.title);
         setNotes(list);
-      }
+      },
+      reportDbError
     );
   }, [entered, dbReady]);
 
-  function purgeExpiredMessagesAtPath(dbPath, noticePath, entries, currentNow) {
-    if (!dbPath || !Array.isArray(entries) || entries.length === 0) return;
-    const expired = entries.filter(
-      (m) => m?.ts && currentNow - Number(m.ts) >= ONE_HOUR_MS
+  useEffect(() => {
+    if (!entered || !activeNoteId || !dbReady || !dbRef.current) return;
+    return onValue(
+      ref(
+        dbRef.current,
+        `${DB_ROOT}/note_messages/${SHARED_KEY}/${activeNoteId}`
+      ),
+      (snap) => {
+        const val = snap.val() || {};
+        const entries = Object.entries(val)
+          .map(([fbKey, item]) => ({ id: item?.id || fbKey, fbKey, ...item }))
+          .sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        setNoteMessagesMap((prev) => ({
+          ...prev,
+          [activeNoteId]: entries,
+        }));
+      },
+      reportDbError
     );
-    if (!expired.length) return;
-    let addedCount = 0;
-    expired.forEach((m) => {
-      const key = m.fbKey || m.id;
-      if (!key || purgeInFlightRef.current.has(key)) return;
-      purgeInFlightRef.current.add(key);
-      addedCount += 1;
-      runDbWrite((db) => remove(ref(db, `${dbPath}/${key}`)));
-    });
-    if (addedCount > 0 && noticePath) {
-      runDbWrite((db) =>
-        push(ref(db, noticePath), { count: addedCount, ts: currentNow })
-      );
-    }
-  }
+  }, [entered, activeNoteId, dbReady]);
 
   useEffect(() => {
-    if (!entered || !secretUnlocked) {
+    if (!entered || !secretUnlocked || !dbReady || !dbRef.current) {
       setSecretExpiredCount(0);
       return;
     }
-    if (!dbReady || !dbRef.current) return;
+    const db = dbRef.current;
     const msgsPath = `${DB_ROOT}/secret_room/messages`;
     const noticePath = `${DB_ROOT}/secret_room/expired_notices`;
-    const unsubMsgs = onValue(ref(dbRef.current, msgsPath), (snap) => {
-      const val = snap.val() || {};
-      const entries = Object.entries(val)
-        .map(([fbKey, item]) => ({ id: item?.id || fbKey, fbKey, ...item }))
-        .sort((a, b) => (a.ts || 0) - (b.ts || 0));
-      purgeExpiredMessagesAtPath(msgsPath, noticePath, entries, Date.now());
-      const remoteList = entries
-        .filter(
-          (m) =>
-            (!m?.ts || Date.now() - Number(m.ts) < ONE_HOUR_MS) &&
-            !m?.deletedFor?.[myId]
-        )
-        .slice(-150);
-      setSecretMessages((prev) => {
-        const prevActive = prev.filter(
-          (p) => !p?.ts || Date.now() - Number(p.ts) < ONE_HOUR_MS
+
+    const unsubMsgs = onValue(
+      ref(db, msgsPath),
+      (snap) => {
+        const val = snap.val() || {};
+        const currentNow = Date.now();
+        const entries = Object.entries(val)
+          .map(([fbKey, item]) => ({ id: item?.id || fbKey, fbKey, ...item }))
+          .sort((a, b) => (a.ts || 0) - (b.ts || 0));
+
+        const expired = entries.filter(
+          (m) => m?.ts && currentNow - Number(m.ts) >= ONE_HOUR_MS
         );
-        const localPending = prevActive.filter(
-          (p) =>
-            String(p.id || "").startsWith("sec_") &&
-            !remoteList.some((r) => r.id === p.id)
+        let expiredAdded = 0;
+        expired.forEach((m) => {
+          const key = m.fbKey || m.id;
+          if (!key || purgeInFlightRef.current.has(key)) return;
+          purgeInFlightRef.current.add(key);
+          expiredAdded += 1;
+          remove(ref(db, `${msgsPath}/${key}`)).catch(reportDbError);
+        });
+        if (expiredAdded > 0) {
+          push(ref(db, noticePath), {
+            count: expiredAdded,
+            ts: currentNow,
+          }).catch(reportDbError);
+        }
+
+        const visible = entries
+          .filter(
+            (m) =>
+              (!m?.ts || currentNow - Number(m.ts) < ONE_HOUR_MS) &&
+              !m?.deletedFor?.[myActorKey]
+          )
+          .slice(-150);
+        setSecretMessages(visible);
+      },
+      reportDbError
+    );
+
+    const unsubNotices = onValue(
+      ref(db, noticePath),
+      (snap) => {
+        const val = snap.val() || {};
+        setSecretExpiredCount(
+          Object.values(val).reduce(
+            (acc, item) => acc + (Number(item?.count) || 1),
+            0
+          )
         );
-        return [...remoteList, ...localPending].slice(-150);
-      });
-    });
-    const unsubNotices = onValue(ref(dbRef.current, noticePath), (snap) => {
-      const val = snap.val() || {};
-      setSecretExpiredCount(
-        Object.values(val).reduce(
-          (acc, item) => acc + (Number(item?.count) || 1),
-          0
-        )
-      );
-    });
+      },
+      reportDbError
+    );
+
     return () => {
       unsubMsgs();
       unsubNotices();
     };
-  }, [entered, secretUnlocked, dbReady, myId, nowTick]);
+  }, [entered, secretUnlocked, dbReady, myActorKey, nowTick]);
 
   useEffect(() => {
-    if (secretUnlocked && secretBottomRef.current)
-      secretBottomRef.current.scrollIntoView({ behavior: "smooth" });
-  }, [secretMessages, secretUnlocked]);
-
-  useEffect(() => {
-    if (!entered || !activeNoteId || !dbReady || !dbRef.current) {
-      return;
-    }
-    const msgsPath = `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`;
-    const unsubMsgs = onValue(ref(dbRef.current, msgsPath), (snap) => {
-      const val = snap.val() || {};
-      const entries = Object.entries(val)
-        .map(([fbKey, item]) => ({ id: item?.id || fbKey, fbKey, ...item }))
-        .sort((a, b) => (a.ts || 0) - (b.ts || 0));
-      setNoteMessagesMap((prev) => ({
-        ...prev,
-        [activeNoteId]: entries,
-      }));
-    });
-    return () => {
-      unsubMsgs();
-    };
-  }, [entered, activeNoteId, dbReady]);
-
-  useEffect(() => {
-    if (activeNoteId && noteBottomRef.current)
+    if (activeNoteId && noteBottomRef.current) {
       noteBottomRef.current.scrollIntoView({ behavior: "smooth" });
+    }
   }, [activeNoteMessages, activeNoteId]);
+
+  useEffect(() => {
+    if (secretUnlocked && secretBottomRef.current) {
+      secretBottomRef.current.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [secretMessages, secretUnlocked]);
 
   function resetToCleanLogin() {
     setActiveSessionNick("");
@@ -597,14 +477,13 @@ export default function App() {
   }
 
   function recordLoginLog(userKey, displayNick, outcome) {
-    runDbWrite((db) =>
-      push(ref(db, `${DB_ROOT}/login_logs`), {
-        userKey,
-        nickname: displayNick,
-        outcome,
-        ts: Date.now(),
-      })
-    );
+    if (!dbRef.current) return;
+    push(ref(dbRef.current, `${DB_ROOT}/login_logs`), {
+      userKey,
+      nickname: displayNick,
+      outcome,
+      ts: Date.now(),
+    }).catch(reportDbError);
   }
 
   function handleEnter(e) {
@@ -613,20 +492,17 @@ export default function App() {
     const pass = passwordInput.trim();
     if (!cleanNick || pass.length < 4) return resetToCleanLogin();
 
+    const incomingHash = hashSecret(pass);
+
     if (isReservedFdName(cleanNick)) {
-      const incomingHash = hashSecret(pass);
       if (!storedFdAuth?.passwordHash) {
         const rec = {
           passwordHash: incomingHash,
-          ownerId: myId,
           createdAt: Date.now(),
         };
-        setStoredFdAuth(rec);
-        window.localStorage.setItem(
-          `${STORAGE_PREFIX}fd_auth`,
-          JSON.stringify(rec)
+        set(ref(dbRef.current, `${DB_ROOT}/admin_config/fd`), rec).catch(
+          reportDbError
         );
-        runDbWrite((db) => set(ref(db, `${DB_ROOT}/admin_config/fd`), rec));
       } else if (incomingHash !== storedFdAuth.passwordHash) {
         return resetToCleanLogin();
       }
@@ -640,20 +516,14 @@ export default function App() {
     }
 
     const userKey = normalizeNick(cleanNick);
-    const incomingHash = hashSecret(pass);
-    const existingRecord = usersRegistry[userKey];
+    const existing = usersRegistry[userKey];
 
-    if (existingRecord?.status === "blocked") {
+    if (existing?.status === "blocked") {
       recordLoginLog(userKey, cleanNick, "blocked");
       return resetToCleanLogin();
     }
 
-    const savedHash = existingRecord?.passwordHash || userPasswords[userKey];
-    if (savedHash && savedHash !== incomingHash) {
-      return resetToCleanLogin();
-    }
-
-    if (!existingRecord) {
+    if (!existing) {
       const now = Date.now();
       const pendingRecord = {
         nickname: cleanNick,
@@ -662,26 +532,30 @@ export default function App() {
         requestedAt: now,
         lastLoginAt: now,
       };
-      setUserPasswords((prev) => ({ ...prev, [userKey]: incomingHash }));
-      setUsersRegistry((prev) => ({ ...prev, [userKey]: pendingRecord }));
-      runDbWrite((db) =>
-        set(ref(db, `${DB_ROOT}/users_registry/${userKey}`), pendingRecord)
-      );
+      if (dbRef.current) {
+        set(
+          ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`),
+          pendingRecord
+        ).catch(reportDbError);
+      }
       recordLoginLog(userKey, cleanNick, "pending");
       return resetToCleanLogin();
     }
 
-    if (existingRecord.status !== "approved") {
+    if (existing.passwordHash && existing.passwordHash !== incomingHash) {
+      return resetToCleanLogin();
+    }
+
+    if (existing.status !== "approved") {
       recordLoginLog(userKey, cleanNick, "pending");
       return resetToCleanLogin();
     }
 
-    setUserPasswords((prev) => ({ ...prev, [userKey]: incomingHash }));
-    runDbWrite((db) =>
-      update(ref(db, `${DB_ROOT}/users_registry/${userKey}`), {
+    if (dbRef.current) {
+      update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), {
         lastLoginAt: Date.now(),
-      })
-    );
+      }).catch(reportDbError);
+    }
     recordLoginLog(userKey, cleanNick, "approved");
 
     setPasswordInput("");
@@ -691,73 +565,19 @@ export default function App() {
     setEntered(true);
   }
 
-  function handleApproveUser(userKey) {
-    if (!userKey) return;
-    setUsersRegistry((prev) =>
-      prev[userKey]
-        ? {
-            ...prev,
-            [userKey]: {
-              ...prev[userKey],
-              status: "approved",
-              approvedAt: Date.now(),
-            },
-          }
-        : prev
-    );
-    runDbWrite((db) =>
-      update(ref(db, `${DB_ROOT}/users_registry/${userKey}`), {
-        status: "approved",
-        approvedAt: Date.now(),
-      })
-    );
-    setToast("Kullanıcı onaylandı.");
-  }
-
-  function handleBlockUser(userKey) {
-    if (!userKey) return;
-    setUsersRegistry((prev) =>
-      prev[userKey]
-        ? {
-            ...prev,
-            [userKey]: {
-              ...prev[userKey],
-              status: "blocked",
-              blockedAt: Date.now(),
-            },
-          }
-        : prev
-    );
-    runDbWrite((db) =>
-      update(ref(db, `${DB_ROOT}/users_registry/${userKey}`), {
-        status: "blocked",
-        blockedAt: Date.now(),
-      })
-    );
-    setToast("Kullanıcı engellendi.");
-  }
-
-  function handleUnblockUser(userKey) {
-    if (!userKey) return;
-    setUsersRegistry((prev) =>
-      prev[userKey]
-        ? {
-            ...prev,
-            [userKey]: {
-              ...prev[userKey],
-              status: "approved",
-              blockedAt: null,
-            },
-          }
-        : prev
-    );
-    runDbWrite((db) =>
-      update(ref(db, `${DB_ROOT}/users_registry/${userKey}`), {
-        status: "approved",
-        blockedAt: null,
-      })
-    );
-    setToast("Engel kaldırıldı.");
+  function handleUserStatus(userKey, status) {
+    if (!userKey || !dbRef.current) return;
+    const patch =
+      status === "approved"
+        ? { status: "approved", approvedAt: Date.now(), blockedAt: null }
+        : { status: "blocked", blockedAt: Date.now() };
+    update(ref(dbRef.current, `${DB_ROOT}/users_registry/${userKey}`), patch)
+      .then(() =>
+        showToast(
+          status === "approved" ? "Kullanıcı onaylandı." : "Kullanıcı engellendi."
+        )
+      )
+      .catch(reportDbError);
   }
 
   function handleCopyInvite() {
@@ -769,89 +589,71 @@ export default function App() {
       ?.writeText(shareUrl ? `Not Defterim: ${shareUrl}` : "Not Defterim")
       .catch(() => {});
     setCopiedInvite(true);
-    setToast("Bağlantı kopyalandı.");
+    showToast("Bağlantı kopyalandı.");
     setTimeout(() => setCopiedInvite(false), 2000);
   }
 
   function handleCreateNote(e) {
     if (e) e.preventDefault();
     const title = newNoteTitle.trim();
-    if (!title) return;
+    if (!title || !dbRef.current) return;
     const now = Date.now();
     const note = {
       id: "note_" + now + "_" + Math.random().toString(36).slice(2, 6),
       title,
-      authorId: myId,
+      authorKey: myActorKey,
       authorName: myDisplayNick,
       createdAt: now,
       updatedAt: now,
     };
-    setNotes((prev) => [note, ...prev]);
-    runDbWrite((db) =>
-      set(ref(db, `${DB_ROOT}/notes/${SHARED_NOTES_KEY}/${note.id}`), note)
-    );
-    setNewNoteTitle("");
-    setNewNoteModalOpen(false);
-    setSecretUnlocked(false);
-    setActiveNoteId(note.id);
-    setToast("Not oluşturuldu.");
+    set(ref(dbRef.current, `${DB_ROOT}/notes/${SHARED_KEY}/${note.id}`), note)
+      .then(() => {
+        setNewNoteTitle("");
+        setNewNoteModalOpen(false);
+        setSecretUnlocked(false);
+        setActiveNoteId(note.id);
+        showToast("Not oluşturuldu.");
+      })
+      .catch(reportDbError);
   }
 
   function handleDeleteNote(note) {
-    const noteObj = typeof note === "string" ? notes.find((n) => n.id === note) : note;
-    if (!noteObj || !canDeleteNote(noteObj)) {
-      setToast("Bu notu yalnızca sahibi veya FD silebilir.");
-      return;
+    if (!canDeleteNote(note) || !dbRef.current) {
+      return showToast("Bu notu yalnızca sahibi veya FD silebilir.");
     }
-    const noteId = noteObj.id;
-    setNotes((prev) => prev.filter((n) => n.id !== noteId));
-    setNoteMessagesMap((prev) => {
-      const next = { ...prev };
-      delete next[noteId];
-      return next;
-    });
-    if (activeNoteId === noteId) setActiveNoteId(null);
-    runDbWrite((db) => {
-      remove(ref(db, `${DB_ROOT}/notes/${SHARED_NOTES_KEY}/${noteId}`));
-      remove(ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${noteId}`));
-    });
-    setToast("Not silindi.");
+    const db = dbRef.current;
+    Promise.all([
+      remove(ref(db, `${DB_ROOT}/notes/${SHARED_KEY}/${note.id}`)),
+      remove(ref(db, `${DB_ROOT}/note_messages/${SHARED_KEY}/${note.id}`)),
+    ])
+      .then(() => {
+        if (activeNoteId === note.id) setActiveNoteId(null);
+        showToast("Not silindi.");
+      })
+      .catch(reportDbError);
   }
 
   function handleCloseNote() {
-    if (activeNoteId && autoClearOnClose) {
+    if (activeNoteId && autoClearOnClose && dbRef.current) {
+      const db = dbRef.current;
       if (isFdAdmin) {
-        setNoteMessagesMap((prev) => {
-          const next = { ...prev };
-          delete next[activeNoteId];
-          return next;
-        });
-        runDbWrite((db) => {
-          remove(
-            ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`)
-          );
-        });
-        setToast("Not kapatılırken temizlendi.");
+        remove(
+          ref(db, `${DB_ROOT}/note_messages/${SHARED_KEY}/${activeNoteId}`)
+        ).catch(reportDbError);
       } else {
-        const currentMsgs = noteMessagesMap[activeNoteId] || [];
-        const mineMsgs = currentMsgs.filter((m) => canDeleteNoteMsg(m));
-        setNoteMessagesMap((prev) => ({
-          ...prev,
-          [activeNoteId]: currentMsgs.filter((m) => !canDeleteNoteMsg(m)),
-        }));
-        mineMsgs.forEach((m) => {
+        const mine = (noteMessagesMap[activeNoteId] || []).filter((m) =>
+          canDeleteNoteMsg(m)
+        );
+        mine.forEach((m) => {
           if (m.fbKey) {
-            runDbWrite((db) =>
-              remove(
-                ref(
-                  db,
-                  `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}/${m.fbKey}`
-                )
+            remove(
+              ref(
+                db,
+                `${DB_ROOT}/note_messages/${SHARED_KEY}/${activeNoteId}/${m.fbKey}`
               )
-            );
+            ).catch(reportDbError);
           }
         });
-        if (mineMsgs.length > 0) setToast("Kendi mesajlarınız temizlendi.");
       }
     }
     setActiveNoteId(null);
@@ -859,123 +661,82 @@ export default function App() {
 
   function handleSendNoteMsg(e) {
     e.preventDefault();
-    if (!activeNoteId || !noteInput.trim()) return;
+    if (!activeNoteId || !noteInput.trim() || !dbRef.current) return;
     const clean = noteInput.trim();
-    setNoteInput("");
     const now = Date.now();
     const msg = {
       id: "nm_" + now + "_" + Math.random().toString(36).slice(2, 5),
-      senderId: myId,
+      senderKey: myActorKey,
       senderName: myDisplayNick,
       text: clean,
       ts: now,
     };
-    setNoteMessagesMap((prev) => ({
-      ...prev,
-      [activeNoteId]: [...(prev[activeNoteId] || []).slice(-149), msg],
-    }));
-    setNotes((prev) =>
-      prev.map((n) =>
-        n.id === activeNoteId
-          ? {
-              ...n,
-              updatedAt: now,
-              lastPreview: clean,
-            }
-          : n
+    setNoteInput("");
+    const db = dbRef.current;
+    push(
+      ref(db, `${DB_ROOT}/note_messages/${SHARED_KEY}/${activeNoteId}`),
+      msg
+    )
+      .then(() =>
+        update(ref(db, `${DB_ROOT}/notes/${SHARED_KEY}/${activeNoteId}`), {
+          updatedAt: now,
+          lastPreview: clean,
+        })
       )
-    );
-    runDbWrite((db) => {
-      push(
-        ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`),
-        msg
-      );
-      set(
-        ref(db, `${DB_ROOT}/notes/${SHARED_NOTES_KEY}/${activeNoteId}/updatedAt`),
-        now
-      );
-      set(
-        ref(
-          db,
-          `${DB_ROOT}/notes/${SHARED_NOTES_KEY}/${activeNoteId}/lastPreview`
-        ),
-        clean
-      );
-    });
+      .catch(reportDbError);
   }
 
   function handleDeleteNoteMsg(msg) {
-    if (!activeNoteId || !msg) return;
+    if (!activeNoteId || !msg || !dbRef.current) return;
     if (!canDeleteNoteMsg(msg)) {
-      setToast("Bu mesajı yalnızca yazan kişi veya FD silebilir.");
-      return;
+      return showToast("Bu mesajı yalnızca yazan kişi veya FD silebilir.");
     }
-    const key = msg.fbKey || msg.id;
-    setNoteMessagesMap((prev) => ({
-      ...prev,
-      [activeNoteId]: (prev[activeNoteId] || []).filter(
-        (item) => (item.fbKey || item.id) !== key
-      ),
-    }));
-    if (msg.fbKey) {
-      runDbWrite((db) =>
-        remove(
-          ref(
-            db,
-            `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}/${msg.fbKey}`
-          )
-        )
-      );
-    }
-    setToast("Mesaj silindi.");
+    if (!msg.fbKey) return;
+    remove(
+      ref(
+        dbRef.current,
+        `${DB_ROOT}/note_messages/${SHARED_KEY}/${activeNoteId}/${msg.fbKey}`
+      )
+    )
+      .then(() => showToast("Mesaj silindi."))
+      .catch(reportDbError);
   }
 
   function handleClearActiveNoteMsgs() {
-    if (!activeNoteId) return;
+    if (!activeNoteId || !dbRef.current) return;
+    const db = dbRef.current;
     if (isFdAdmin) {
-      setNoteMessagesMap((prev) => {
-        const next = { ...prev };
-        delete next[activeNoteId];
-        return next;
-      });
-      runDbWrite((db) => {
-        remove(
-          ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`)
-        );
-      });
-      setToast("Tüm mesajlar temizlendi.");
+      remove(ref(db, `${DB_ROOT}/note_messages/${SHARED_KEY}/${activeNoteId}`))
+        .then(() => showToast("Tüm mesajlar temizlendi."))
+        .catch(reportDbError);
       return;
     }
-
-    const currentMsgs = noteMessagesMap[activeNoteId] || [];
-    const mineMsgs = currentMsgs.filter((m) => canDeleteNoteMsg(m));
-    if (mineMsgs.length === 0) {
-      setToast("Silebileceğiniz kendi mesajınız yok.");
-      return;
+    const mine = (noteMessagesMap[activeNoteId] || []).filter((m) =>
+      canDeleteNoteMsg(m)
+    );
+    if (!mine.length) {
+      return showToast("Silebileceğiniz kendi mesajınız yok.");
     }
-    setNoteMessagesMap((prev) => ({
-      ...prev,
-      [activeNoteId]: currentMsgs.filter((m) => !canDeleteNoteMsg(m)),
-    }));
-    mineMsgs.forEach((m) => {
-      if (m.fbKey) {
-        runDbWrite((db) =>
+    Promise.all(
+      mine
+        .filter((m) => m.fbKey)
+        .map((m) =>
           remove(
             ref(
               db,
-              `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}/${m.fbKey}`
+              `${DB_ROOT}/note_messages/${SHARED_KEY}/${activeNoteId}/${m.fbKey}`
             )
           )
-        );
-      }
-    });
-    setToast("Kendi mesajlarınız temizlendi.");
+        )
+    )
+      .then(() => showToast("Kendi mesajlarınız temizlendi."))
+      .catch(reportDbError);
   }
 
   function handleVerifySecretPass(e) {
     if (e) e.preventDefault();
     const pass = secretPassInput.trim();
-    if (pass.length < 4) return resetToCleanLogin();
+    if (pass.length < 4 || !dbRef.current) return resetToCleanLogin();
     const incomingHash = hashSecret(pass);
 
     if (
@@ -988,20 +749,16 @@ export default function App() {
         createdBy: "FD",
         createdAt: Date.now(),
       };
-      setStoredSecretAuth(rec);
-      window.localStorage.setItem(
-        `${STORAGE_PREFIX}secret_room_auth`,
-        JSON.stringify(rec)
-      );
-      runDbWrite((db) =>
-        set(ref(db, `${DB_ROOT}/secret_room_config`), rec)
-      );
-      setActiveNoteId(null);
-      setSecretUnlocked(true);
-      setSecretModalOpen(false);
-      setSecretPassInput("");
-      setSecretPassConfirm("");
-      setToast("Şifre güncellendi.");
+      set(ref(dbRef.current, `${DB_ROOT}/secret_room_config`), rec)
+        .then(() => {
+          setActiveNoteId(null);
+          setSecretUnlocked(true);
+          setSecretModalOpen(false);
+          setSecretPassInput("");
+          setSecretPassConfirm("");
+          showToast("Oda şifresi güncellendi.");
+        })
+        .catch(reportDbError);
       return;
     }
 
@@ -1011,6 +768,7 @@ export default function App() {
     ) {
       return resetToCleanLogin();
     }
+
     setActiveNoteId(null);
     setSecretUnlocked(true);
     setSecretModalOpen(false);
@@ -1020,75 +778,72 @@ export default function App() {
 
   function handleSendSecretMsg(e) {
     e.preventDefault();
-    if (!secretUnlocked || !secretInput.trim()) return;
+    if (!secretUnlocked || !secretInput.trim() || !dbRef.current) return;
     const clean = secretInput.trim();
-    setSecretInput("");
     const now = Date.now();
     const msg = {
       id: "sec_" + now + "_" + Math.random().toString(36).slice(2, 5),
-      senderId: myId,
+      senderKey: myActorKey,
       senderName: myDisplayNick,
       text: clean,
       ts: now,
-      seenBy: { [myId]: { name: myDisplayNick, ts: now } },
+      seenBy: { [myActorKey]: { name: myDisplayNick, ts: now } },
     };
-    setSecretMessages((prev) => [...prev.slice(-149), msg]);
-    runDbWrite((db) =>
-      push(ref(db, `${DB_ROOT}/secret_room/messages`), msg)
+    setSecretInput("");
+    push(ref(dbRef.current, `${DB_ROOT}/secret_room/messages`), msg).catch(
+      reportDbError
     );
   }
 
   function handleClickSecretMsg(msg) {
     const key = msg.fbKey || msg.id;
     setSelectedSecretMsgId((prev) => (prev === key ? null : key));
-    if (msg.fbKey) {
-      runDbWrite((db) =>
-        set(
-          ref(db, `${DB_ROOT}/secret_room/messages/${msg.fbKey}/seenBy/${myId}`),
-          { name: myDisplayNick, ts: Date.now() }
-        )
-      );
+    if (msg.fbKey && dbRef.current) {
+      set(
+        ref(
+          dbRef.current,
+          `${DB_ROOT}/secret_room/messages/${msg.fbKey}/seenBy/${myActorKey}`
+        ),
+        { name: myDisplayNick, ts: Date.now() }
+      ).catch(reportDbError);
     }
   }
 
   function handleDeleteSecretMsg(msg) {
-    const key = msg.fbKey || msg.id;
-    if (key) {
-      if (!msg.ts || Date.now() - Number(msg.ts) < ONE_HOUR_MS) {
-        runDbWrite((db) =>
-          set(
-            ref(
-              db,
-              `${DB_ROOT}/secret_room/messages/${key}/deletedFor/${myId}`
-            ),
-            true
-          )
+    if (!msg?.fbKey || !dbRef.current) return;
+    const db = dbRef.current;
+    const isExpired = msg.ts && Date.now() - Number(msg.ts) >= ONE_HOUR_MS;
+    const req = isExpired
+      ? remove(ref(db, `${DB_ROOT}/secret_room/messages/${msg.fbKey}`))
+      : set(
+          ref(
+            db,
+            `${DB_ROOT}/secret_room/messages/${msg.fbKey}/deletedFor/${myActorKey}`
+          ),
+          true
         );
-      } else {
-        runDbWrite((db) =>
-          remove(ref(db, `${DB_ROOT}/secret_room/messages/${key}`))
-        );
-      }
-    }
-    setSecretMessages((prev) =>
-      prev.filter((item) => (item.fbKey || item.id) !== key)
-    );
-    if (selectedSecretMsgId === key) setSelectedSecretMsgId(null);
-    setToast("Mesaj silindi.");
+    req
+      .then(() => {
+        if (selectedSecretMsgId === (msg.fbKey || msg.id)) {
+          setSelectedSecretMsgId(null);
+        }
+        showToast("Mesaj silindi.");
+      })
+      .catch(reportDbError);
   }
 
   function handleClearSecretRoom() {
-    runDbWrite((db) => {
-      remove(ref(db, `${DB_ROOT}/secret_room/messages`));
-      remove(ref(db, `${DB_ROOT}/secret_room/expired_notices`));
-    });
-    if (typeof window !== "undefined") {
-      window.localStorage.removeItem(`${STORAGE_PREFIX}secret_room_msgs_v1`);
-    }
-    setSecretMessages([]);
-    setSecretExpiredCount(0);
-    setSelectedSecretMsgId(null);
-    setToast("Temizlendi.");
+    if (!dbRef.current) return;
+    const db = dbRef.current;
+    Promise.all([
+      remove(ref(db, `${DB_ROOT}/secret_room/messages`)),
+      remove(ref(db, `${DB_ROOT}/secret_room/expired_notices`)),
+    ])
+      .then(() => {
+        setSelectedSecretMsgId(null);
+        showToast("Temizlendi.");
+      })
+      .catch(reportDbError);
   }
 
   const hasRightPaneActive = Boolean(activeNote || secretUnlocked);
@@ -1104,7 +859,12 @@ export default function App() {
             Not Defterim
           </span>
         </header>
-        <main className="w-full max-w-sm mx-auto my-auto">
+        <main className="w-full max-w-sm mx-auto my-auto space-y-2.5">
+          {dbError && (
+            <div className="px-3 py-2 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-200 text-xs">
+              {dbError}
+            </div>
+          )}
           <div
             className={`${tg.panel} rounded-2xl shadow-xl border ${tg.divider} p-5 space-y-4`}
           >
@@ -1166,7 +926,7 @@ export default function App() {
   return (
     <div className={`h-[100dvh] w-full overflow-hidden flex flex-col ${tg.bg}`}>
       {toast && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[70] bg-black/80 text-white text-xs font-medium px-3.5 py-1.5 rounded-full shadow-lg">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[70] bg-black/85 text-white text-xs font-medium px-3.5 py-1.5 rounded-full shadow-lg">
           {toast}
         </div>
       )}
@@ -1200,7 +960,6 @@ export default function App() {
                   type="button"
                   onClick={() => setAdminPanelOpen(true)}
                   className="relative px-2 py-1 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 text-xs font-semibold inline-flex items-center gap-1"
-                  title="FD Yönetici Paneli"
                 >
                   <Shield className="w-3.5 h-3.5" />
                   <span>Panel</span>
@@ -1220,7 +979,7 @@ export default function App() {
                 className="px-2.5 py-1 rounded-full bg-[#2481cc] hover:bg-[#1e70b3] text-white text-xs font-semibold inline-flex items-center gap-1"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Yeni Not Oluştur</span>
+                <span>Yeni Not</span>
               </button>
               <button
                 type="button"
@@ -1235,6 +994,7 @@ export default function App() {
               </button>
             </div>
           </header>
+
           <div className={`p-2 border-b ${tg.divider}`}>
             <div
               className={`flex items-center gap-2 px-3 py-1.5 rounded-full ${tg.input}`}
@@ -1254,6 +1014,7 @@ export default function App() {
               )}
             </div>
           </div>
+
           <div className="flex-1 min-h-0 overflow-y-auto">
             {filteredNotes.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full px-6 text-center space-y-3">
@@ -1278,7 +1039,6 @@ export default function App() {
                 const msgs = noteMessagesMap[note.id] || [];
                 const lastMsg = msgs[msgs.length - 1];
                 const author = note.authorName || lastMsg?.senderName;
-                const allowDelete = canDeleteNote(note);
                 return (
                   <div
                     key={note.id}
@@ -1324,7 +1084,7 @@ export default function App() {
                         </p>
                       </div>
                     </button>
-                    {allowDelete && (
+                    {canDeleteNote(note) && (
                       <button
                         type="button"
                         onClick={() => handleDeleteNote(note)}
@@ -1365,13 +1125,16 @@ export default function App() {
                   <div className="font-bold text-sm truncate">Şifre Ayarları</div>
                 </div>
                 <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    onClick={handleClearSecretRoom}
-                    className="p-1.5 rounded-full hover:bg-white/10"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {isFdAdmin && (
+                    <button
+                      type="button"
+                      onClick={handleClearSecretRoom}
+                      className="p-1.5 rounded-full hover:bg-white/10"
+                      title="Odayı temizle"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setSecretUnlocked(false)}
@@ -1381,6 +1144,7 @@ export default function App() {
                   </button>
                 </div>
               </header>
+
               <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-5 py-2.5 space-y-2">
                 {secretExpiredCount > 0 && (
                   <div className="flex justify-center">
@@ -1398,7 +1162,7 @@ export default function App() {
                 ) : (
                   secretMessages.map((m) => {
                     const key = m.fbKey || m.id;
-                    const mine = m.senderId === myId;
+                    const mine = m.senderKey === myActorKey;
                     const expiresAt = m.ts ? Number(m.ts) + ONE_HOUR_MS : null;
                     const seenList = m.seenBy ? Object.values(m.seenBy) : [];
                     const isExpanded = selectedSecretMsgId === key;
@@ -1471,6 +1235,7 @@ export default function App() {
                 )}
                 <div ref={secretBottomRef} />
               </div>
+
               <form
                 onSubmit={handleSendSecretMsg}
                 className={`p-2 sm:px-3.5 flex items-center gap-2 shrink-0 border-t ${tg.divider} ${tg.panel}`}
@@ -1525,7 +1290,11 @@ export default function App() {
                     type="button"
                     onClick={handleClearActiveNoteMsgs}
                     className="p-1.5 rounded-full hover:bg-white/10"
-                    title={isFdAdmin ? "Tüm mesajları temizle" : "Kendi mesajlarınızı temizle"}
+                    title={
+                      isFdAdmin
+                        ? "Tüm mesajları temizle"
+                        : "Kendi mesajlarınızı temizle"
+                    }
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -1538,6 +1307,7 @@ export default function App() {
                   </button>
                 </div>
               </header>
+
               <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-5 py-2.5 space-y-2">
                 {activeNoteMessages.length === 0 ? (
                   <div className="h-full flex items-center justify-center">
@@ -1547,8 +1317,7 @@ export default function App() {
                   </div>
                 ) : (
                   activeNoteMessages.map((m) => {
-                    const mine = m.senderId === myId;
-                    const allowDeleteMsg = canDeleteNoteMsg(m);
+                    const mine = m.senderKey === myActorKey;
                     return (
                       <div
                         key={m.fbKey || m.id}
@@ -1556,7 +1325,7 @@ export default function App() {
                           mine ? "justify-end" : "justify-start"
                         }`}
                       >
-                        {allowDeleteMsg && (
+                        {canDeleteNoteMsg(m) && (
                           <button
                             type="button"
                             onClick={() => handleDeleteNoteMsg(m)}
@@ -1598,6 +1367,7 @@ export default function App() {
                 )}
                 <div ref={noteBottomRef} />
               </div>
+
               <form
                 onSubmit={handleSendNoteMsg}
                 className={`p-2 sm:px-3.5 flex items-center gap-2 shrink-0 border-t ${tg.divider} ${tg.panel}`}
@@ -1675,11 +1445,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setDrawerOpen(false);
-                  setSecretModalMode(
-                    isFdAdmin && !storedSecretAuth?.passwordHash
-                      ? "set"
-                      : "verify"
-                  );
+                  setSecretModalMode("verify");
                   setSecretPassInput("");
                   setSecretPassConfirm("");
                   setSecretModalOpen(true);
@@ -1791,7 +1557,7 @@ export default function App() {
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => handleApproveUser(userKey)}
+                          onClick={() => handleUserStatus(userKey, "approved")}
                           className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1"
                         >
                           <UserCheck className="w-3.5 h-3.5" />
@@ -1799,7 +1565,7 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleBlockUser(userKey)}
+                          onClick={() => handleUserStatus(userKey, "blocked")}
                           className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold inline-flex items-center gap-1"
                         >
                           <Ban className="w-3.5 h-3.5" />
@@ -1836,23 +1602,22 @@ export default function App() {
                             {formatDateTime(u.lastLoginAt)}
                           </div>
                         </div>
-                        {isBlocked ? (
-                          <button
-                            type="button"
-                            onClick={() => handleUnblockUser(userKey)}
-                            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold shrink-0"
-                          >
-                            Engeli Kaldır
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleBlockUser(userKey)}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold shrink-0"
-                          >
-                            Engelle
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUserStatus(
+                              userKey,
+                              isBlocked ? "approved" : "blocked"
+                            )
+                          }
+                          className={`px-2.5 py-1.5 rounded-lg text-white font-semibold shrink-0 ${
+                            isBlocked
+                              ? "bg-sky-600 hover:bg-sky-500"
+                              : "bg-rose-600 hover:bg-rose-500"
+                          }`}
+                        >
+                          {isBlocked ? "Engeli Kaldır" : "Engelle"}
+                        </button>
                       </div>
                     );
                   })
