@@ -268,7 +268,20 @@ export default function App() {
   const isFdAdmin =
     entered && isReservedFdName(effectiveNick) && isFdAuthenticated;
   const myDisplayNick = isFdAdmin ? "FD" : effectiveNick.trim() || "Kullanıcı";
-  const ownerKey = SHARED_NOTES_KEY;
+
+  function canDeleteNote(note) {
+    if (isFdAdmin) return true;
+    if (!note) return false;
+    if (note.authorId) return note.authorId === myId;
+    return normalizeNick(note.authorName) === normalizeNick(myDisplayNick);
+  }
+
+  function canDeleteNoteMsg(msg) {
+    if (isFdAdmin) return true;
+    if (!msg) return false;
+    if (msg.senderId) return msg.senderId === myId;
+    return normalizeNick(msg.senderName) === normalizeNick(myDisplayNick);
+  }
 
   const activeNote = useMemo(
     () => notes.find((n) => n.id === activeNoteId) || null,
@@ -452,7 +465,6 @@ export default function App() {
     };
   }, [dbReady]);
 
-  // Tüm onaylı kullanıcılar ortak not listesini görür
   useEffect(() => {
     if (!entered || !dbReady || !dbRef.current) return;
     return onValue(
@@ -541,7 +553,6 @@ export default function App() {
       secretBottomRef.current.scrollIntoView({ behavior: "smooth" });
   }, [secretMessages, secretUnlocked]);
 
-  // Tüm onaylı kullanıcılar ortak not mesajlarını görür
   useEffect(() => {
     if (!entered || !activeNoteId || !dbReady || !dbRef.current) {
       return;
@@ -770,6 +781,7 @@ export default function App() {
     const note = {
       id: "note_" + now + "_" + Math.random().toString(36).slice(2, 6),
       title,
+      authorId: myId,
       authorName: myDisplayNick,
       createdAt: now,
       updatedAt: now,
@@ -785,7 +797,13 @@ export default function App() {
     setToast("Not oluşturuldu.");
   }
 
-  function handleDeleteNote(noteId) {
+  function handleDeleteNote(note) {
+    const noteObj = typeof note === "string" ? notes.find((n) => n.id === note) : note;
+    if (!noteObj || !canDeleteNote(noteObj)) {
+      setToast("Bu notu yalnızca sahibi veya FD silebilir.");
+      return;
+    }
+    const noteId = noteObj.id;
     setNotes((prev) => prev.filter((n) => n.id !== noteId));
     setNoteMessagesMap((prev) => {
       const next = { ...prev };
@@ -802,17 +820,39 @@ export default function App() {
 
   function handleCloseNote() {
     if (activeNoteId && autoClearOnClose) {
-      setNoteMessagesMap((prev) => {
-        const next = { ...prev };
-        delete next[activeNoteId];
-        return next;
-      });
-      runDbWrite((db) => {
-        remove(
-          ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`)
-        );
-      });
-      setToast("Not kapatılırken temizlendi.");
+      if (isFdAdmin) {
+        setNoteMessagesMap((prev) => {
+          const next = { ...prev };
+          delete next[activeNoteId];
+          return next;
+        });
+        runDbWrite((db) => {
+          remove(
+            ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`)
+          );
+        });
+        setToast("Not kapatılırken temizlendi.");
+      } else {
+        const currentMsgs = noteMessagesMap[activeNoteId] || [];
+        const mineMsgs = currentMsgs.filter((m) => canDeleteNoteMsg(m));
+        setNoteMessagesMap((prev) => ({
+          ...prev,
+          [activeNoteId]: currentMsgs.filter((m) => !canDeleteNoteMsg(m)),
+        }));
+        mineMsgs.forEach((m) => {
+          if (m.fbKey) {
+            runDbWrite((db) =>
+              remove(
+                ref(
+                  db,
+                  `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}/${m.fbKey}`
+                )
+              )
+            );
+          }
+        });
+        if (mineMsgs.length > 0) setToast("Kendi mesajlarınız temizlendi.");
+      }
     }
     setActiveNoteId(null);
   }
@@ -841,7 +881,6 @@ export default function App() {
               ...n,
               updatedAt: now,
               lastPreview: clean,
-              authorName: myDisplayNick,
             }
           : n
       )
@@ -867,6 +906,10 @@ export default function App() {
 
   function handleDeleteNoteMsg(msg) {
     if (!activeNoteId || !msg) return;
+    if (!canDeleteNoteMsg(msg)) {
+      setToast("Bu mesajı yalnızca yazan kişi veya FD silebilir.");
+      return;
+    }
     const key = msg.fbKey || msg.id;
     setNoteMessagesMap((prev) => ({
       ...prev,
@@ -889,17 +932,44 @@ export default function App() {
 
   function handleClearActiveNoteMsgs() {
     if (!activeNoteId) return;
-    setNoteMessagesMap((prev) => {
-      const next = { ...prev };
-      delete next[activeNoteId];
-      return next;
+    if (isFdAdmin) {
+      setNoteMessagesMap((prev) => {
+        const next = { ...prev };
+        delete next[activeNoteId];
+        return next;
+      });
+      runDbWrite((db) => {
+        remove(
+          ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`)
+        );
+      });
+      setToast("Tüm mesajlar temizlendi.");
+      return;
+    }
+
+    const currentMsgs = noteMessagesMap[activeNoteId] || [];
+    const mineMsgs = currentMsgs.filter((m) => canDeleteNoteMsg(m));
+    if (mineMsgs.length === 0) {
+      setToast("Silebileceğiniz kendi mesajınız yok.");
+      return;
+    }
+    setNoteMessagesMap((prev) => ({
+      ...prev,
+      [activeNoteId]: currentMsgs.filter((m) => !canDeleteNoteMsg(m)),
+    }));
+    mineMsgs.forEach((m) => {
+      if (m.fbKey) {
+        runDbWrite((db) =>
+          remove(
+            ref(
+              db,
+              `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}/${m.fbKey}`
+            )
+          )
+        );
+      }
     });
-    runDbWrite((db) => {
-      remove(
-        ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`)
-      );
-    });
-    setToast("Temizlendi.");
+    setToast("Kendi mesajlarınız temizlendi.");
   }
 
   function handleVerifySecretPass(e) {
@@ -1207,7 +1277,8 @@ export default function App() {
                 const isSelected = activeNoteId === note.id;
                 const msgs = noteMessagesMap[note.id] || [];
                 const lastMsg = msgs[msgs.length - 1];
-                const author = lastMsg?.senderName || note.authorName;
+                const author = note.authorName || lastMsg?.senderName;
+                const allowDelete = canDeleteNote(note);
                 return (
                   <div
                     key={note.id}
@@ -1253,13 +1324,16 @@ export default function App() {
                         </p>
                       </div>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteNote(note.id)}
-                      className="p-1.5 rounded-full hover:bg-white/10 text-[#9fb1c4] hover:text-rose-400 shrink-0"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {allowDelete && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteNote(note)}
+                        className="p-1.5 rounded-full hover:bg-white/10 text-[#9fb1c4] hover:text-rose-400 shrink-0"
+                        title="Notu sil"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 );
               })
@@ -1451,6 +1525,7 @@ export default function App() {
                     type="button"
                     onClick={handleClearActiveNoteMsgs}
                     className="p-1.5 rounded-full hover:bg-white/10"
+                    title={isFdAdmin ? "Tüm mesajları temizle" : "Kendi mesajlarınızı temizle"}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -1473,6 +1548,7 @@ export default function App() {
                 ) : (
                   activeNoteMessages.map((m) => {
                     const mine = m.senderId === myId;
+                    const allowDeleteMsg = canDeleteNoteMsg(m);
                     return (
                       <div
                         key={m.fbKey || m.id}
@@ -1480,15 +1556,18 @@ export default function App() {
                           mine ? "justify-end" : "justify-start"
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteNoteMsg(m)}
-                          className={`p-1 rounded-full opacity-70 hover:opacity-100 ${
-                            mine ? "order-1" : "order-2"
-                          } hover:bg-white/10 text-[#9fb1c4]`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {allowDeleteMsg && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteNoteMsg(m)}
+                            className={`p-1 rounded-full opacity-70 hover:opacity-100 ${
+                              mine ? "order-1" : "order-2"
+                            } hover:bg-white/10 text-[#9fb1c4]`}
+                            title="Mesajı sil"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <div
                           className={`${
                             mine ? "order-2" : "order-1"
