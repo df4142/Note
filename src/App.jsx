@@ -42,6 +42,7 @@ const FIREBASE_CONFIG =
 
 const STORAGE_PREFIX = "note_app_";
 const DB_ROOT = "note_app";
+const SHARED_NOTES_KEY = "shared";
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
 const DARK_THEME = {
@@ -195,7 +196,7 @@ export default function App() {
     }
   });
   const [secretModalOpen, setSecretModalOpen] = useState(false);
-  const [secretModalMode, setSecretModalMode] = useState("verify"); // "verify" | "set"
+  const [secretModalMode, setSecretModalMode] = useState("verify");
   const [secretPassInput, setSecretPassInput] = useState("");
   const [secretPassConfirm, setSecretPassConfirm] = useState("");
   const [secretUnlocked, setSecretUnlocked] = useState(false);
@@ -267,7 +268,7 @@ export default function App() {
   const isFdAdmin =
     entered && isReservedFdName(effectiveNick) && isFdAuthenticated;
   const myDisplayNick = isFdAdmin ? "FD" : effectiveNick.trim() || "Kullanıcı";
-  const ownerKey = isFdAdmin ? "fd" : normalizeNick(activeSessionNick) || myId;
+  const ownerKey = SHARED_NOTES_KEY;
 
   const activeNote = useMemo(
     () => notes.find((n) => n.id === activeNoteId) || null,
@@ -429,7 +430,6 @@ export default function App() {
       ref(dbRef.current, `${DB_ROOT}/users_registry`),
       (snap) => {
         const val = snap.val();
-        // Sunucu tek doğruluk kaynağı: cihazlar arası tutarsızlığı önlemek için doğrudan senkronize et
         setUsersRegistry(val && typeof val === "object" ? val : {});
       }
     );
@@ -452,16 +452,20 @@ export default function App() {
     };
   }, [dbReady]);
 
+  // Tüm onaylı kullanıcılar ortak not listesini görür
   useEffect(() => {
-    if (!entered || !dbReady || !dbRef.current || !ownerKey) return;
-    return onValue(ref(dbRef.current, `${DB_ROOT}/notes/${ownerKey}`), (snap) => {
-      const val = snap.val() || {};
-      const list = Object.entries(val)
-        .map(([fbKey, item]) => ({ id: item?.id || fbKey, fbKey, ...item }))
-        .filter((n) => n?.title);
-      if (list.length > 0) setNotes(list);
-    });
-  }, [entered, dbReady, ownerKey]);
+    if (!entered || !dbReady || !dbRef.current) return;
+    return onValue(
+      ref(dbRef.current, `${DB_ROOT}/notes/${SHARED_NOTES_KEY}`),
+      (snap) => {
+        const val = snap.val() || {};
+        const list = Object.entries(val)
+          .map(([fbKey, item]) => ({ id: item?.id || fbKey, fbKey, ...item }))
+          .filter((n) => n?.title);
+        setNotes(list);
+      }
+    );
+  }, [entered, dbReady]);
 
   function purgeExpiredMessagesAtPath(dbPath, noticePath, entries, currentNow) {
     if (!dbPath || !Array.isArray(entries) || entries.length === 0) return;
@@ -537,11 +541,12 @@ export default function App() {
       secretBottomRef.current.scrollIntoView({ behavior: "smooth" });
   }, [secretMessages, secretUnlocked]);
 
+  // Tüm onaylı kullanıcılar ortak not mesajlarını görür
   useEffect(() => {
-    if (!entered || !activeNoteId || !dbReady || !dbRef.current || !ownerKey) {
+    if (!entered || !activeNoteId || !dbReady || !dbRef.current) {
       return;
     }
-    const msgsPath = `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`;
+    const msgsPath = `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`;
     const unsubMsgs = onValue(ref(dbRef.current, msgsPath), (snap) => {
       const val = snap.val() || {};
       const entries = Object.entries(val)
@@ -555,7 +560,7 @@ export default function App() {
     return () => {
       unsubMsgs();
     };
-  }, [entered, activeNoteId, dbReady, ownerKey]);
+  }, [entered, activeNoteId, dbReady]);
 
   useEffect(() => {
     if (activeNoteId && noteBottomRef.current)
@@ -770,11 +775,9 @@ export default function App() {
       updatedAt: now,
     };
     setNotes((prev) => [note, ...prev]);
-    if (ownerKey) {
-      runDbWrite((db) =>
-        set(ref(db, `${DB_ROOT}/notes/${ownerKey}/${note.id}`), note)
-      );
-    }
+    runDbWrite((db) =>
+      set(ref(db, `${DB_ROOT}/notes/${SHARED_NOTES_KEY}/${note.id}`), note)
+    );
     setNewNoteTitle("");
     setNewNoteModalOpen(false);
     setSecretUnlocked(false);
@@ -790,12 +793,10 @@ export default function App() {
       return next;
     });
     if (activeNoteId === noteId) setActiveNoteId(null);
-    if (ownerKey) {
-      runDbWrite((db) => {
-        remove(ref(db, `${DB_ROOT}/notes/${ownerKey}/${noteId}`));
-        remove(ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${noteId}`));
-      });
-    }
+    runDbWrite((db) => {
+      remove(ref(db, `${DB_ROOT}/notes/${SHARED_NOTES_KEY}/${noteId}`));
+      remove(ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${noteId}`));
+    });
     setToast("Not silindi.");
   }
 
@@ -806,11 +807,11 @@ export default function App() {
         delete next[activeNoteId];
         return next;
       });
-      if (ownerKey) {
-        runDbWrite((db) => {
-          remove(ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`));
-        });
-      }
+      runDbWrite((db) => {
+        remove(
+          ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`)
+        );
+      });
       setToast("Not kapatılırken temizlendi.");
     }
     setActiveNoteId(null);
@@ -845,19 +846,23 @@ export default function App() {
           : n
       )
     );
-    if (ownerKey) {
-      runDbWrite((db) => {
-        push(
-          ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`),
-          msg
-        );
-        set(ref(db, `${DB_ROOT}/notes/${ownerKey}/${activeNoteId}/updatedAt`), now);
-        set(
-          ref(db, `${DB_ROOT}/notes/${ownerKey}/${activeNoteId}/lastPreview`),
-          clean
-        );
-      });
-    }
+    runDbWrite((db) => {
+      push(
+        ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`),
+        msg
+      );
+      set(
+        ref(db, `${DB_ROOT}/notes/${SHARED_NOTES_KEY}/${activeNoteId}/updatedAt`),
+        now
+      );
+      set(
+        ref(
+          db,
+          `${DB_ROOT}/notes/${SHARED_NOTES_KEY}/${activeNoteId}/lastPreview`
+        ),
+        clean
+      );
+    });
   }
 
   function handleDeleteNoteMsg(msg) {
@@ -869,12 +874,12 @@ export default function App() {
         (item) => (item.fbKey || item.id) !== key
       ),
     }));
-    if (ownerKey && msg.fbKey) {
+    if (msg.fbKey) {
       runDbWrite((db) =>
         remove(
           ref(
             db,
-            `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}/${msg.fbKey}`
+            `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}/${msg.fbKey}`
           )
         )
       );
@@ -889,11 +894,11 @@ export default function App() {
       delete next[activeNoteId];
       return next;
     });
-    if (ownerKey) {
-      runDbWrite((db) => {
-        remove(ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`));
-      });
-    }
+    runDbWrite((db) => {
+      remove(
+        ref(db, `${DB_ROOT}/note_messages/${SHARED_NOTES_KEY}/${activeNoteId}`)
+      );
+    });
     setToast("Temizlendi.");
   }
 
@@ -903,8 +908,10 @@ export default function App() {
     if (pass.length < 4) return resetToCleanLogin();
     const incomingHash = hashSecret(pass);
 
-    // Yalnızca FD şifre oluşturabilir / güncelleyebilir
-    if (isFdAdmin && (secretModalMode === "set" || !storedSecretAuth?.passwordHash)) {
+    if (
+      isFdAdmin &&
+      (secretModalMode === "set" || !storedSecretAuth?.passwordHash)
+    ) {
       if (secretPassConfirm.trim() !== pass) return resetToCleanLogin();
       const rec = {
         passwordHash: incomingHash,
@@ -928,8 +935,10 @@ export default function App() {
       return;
     }
 
-    // Normal kullanıcı veya FD doğrulama: şifre yoksa ya da hatalıysa giriş ekranına dön
-    if (!storedSecretAuth?.passwordHash || incomingHash !== storedSecretAuth.passwordHash) {
+    if (
+      !storedSecretAuth?.passwordHash ||
+      incomingHash !== storedSecretAuth.passwordHash
+    ) {
       return resetToCleanLogin();
     }
     setActiveNoteId(null);
@@ -1433,7 +1442,7 @@ export default function App() {
                       {activeNote.title}
                     </div>
                     <div className="text-[10px] text-white/75 truncate">
-                      {autoClearOnClose ? "kapatınca sil" : "not defteri"}
+                      {autoClearOnClose ? "kapatınca sil" : "ortak not defteri"}
                     </div>
                   </div>
                 </div>
@@ -1587,7 +1596,11 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setDrawerOpen(false);
-                  setSecretModalMode(isFdAdmin && !storedSecretAuth?.passwordHash ? "set" : "verify");
+                  setSecretModalMode(
+                    isFdAdmin && !storedSecretAuth?.passwordHash
+                      ? "set"
+                      : "verify"
+                  );
                   setSecretPassInput("");
                   setSecretPassConfirm("");
                   setSecretModalOpen(true);
