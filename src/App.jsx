@@ -21,6 +21,7 @@ import {
   Ban,
   UserCheck,
   Clock,
+  Eye,
 } from "lucide-react";
 
 const FALLBACK_FIREBASE_CONFIG = {
@@ -200,6 +201,7 @@ export default function App() {
   const [secretMessages, setSecretMessages] = useState([]);
   const [secretExpiredCount, setSecretExpiredCount] = useState(0);
   const [secretInput, setSecretInput] = useState("");
+  const [selectedSecretMsgId, setSelectedSecretMsgId] = useState(null);
 
   const [notes, setNotes] = useState(() => {
     if (typeof window === "undefined") return [];
@@ -222,7 +224,6 @@ export default function App() {
       return {};
     }
   });
-  const [noteExpiredCount, setNoteExpiredCount] = useState(0);
   const [noteInput, setNoteInput] = useState("");
   const [newNoteModalOpen, setNewNoteModalOpen] = useState(false);
   const [newNoteTitle, setNewNoteTitle] = useState("");
@@ -270,10 +271,9 @@ export default function App() {
   const activeNoteMessages = useMemo(() => {
     if (!activeNoteId) return [];
     return (noteMessagesMap[activeNoteId] || [])
-      .filter((m) => !m?.ts || nowTick - Number(m.ts) < ONE_HOUR_MS)
       .sort((a, b) => (a.ts || 0) - (b.ts || 0))
       .slice(-150);
-  }, [activeNoteId, noteMessagesMap, nowTick]);
+  }, [activeNoteId, noteMessagesMap]);
 
   const pendingUsers = useMemo(
     () =>
@@ -510,40 +510,26 @@ export default function App() {
       secretBottomRef.current.scrollIntoView({ behavior: "smooth" });
   }, [secretMessages, secretUnlocked]);
 
+  // Not mesajları zaman aşımıyla silinmez; sadece silme butonuyla veya kapatınca silinir
   useEffect(() => {
     if (!entered || !activeNoteId || !dbReady || !dbRef.current || !ownerKey) {
-      setNoteExpiredCount(0);
       return;
     }
     const msgsPath = `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`;
-    const noticePath = `${DB_ROOT}/note_expired_notices/${ownerKey}/${activeNoteId}`;
     const unsubMsgs = onValue(ref(dbRef.current, msgsPath), (snap) => {
       const val = snap.val() || {};
       const entries = Object.entries(val)
         .map(([fbKey, item]) => ({ id: item?.id || fbKey, fbKey, ...item }))
         .sort((a, b) => (a.ts || 0) - (b.ts || 0));
-      purgeExpiredMessagesAtPath(msgsPath, noticePath, entries, Date.now());
       setNoteMessagesMap((prev) => ({
         ...prev,
-        [activeNoteId]: entries.filter(
-          (m) => !m?.ts || Date.now() - Number(m.ts) < ONE_HOUR_MS
-        ),
+        [activeNoteId]: entries,
       }));
-    });
-    const unsubNotices = onValue(ref(dbRef.current, noticePath), (snap) => {
-      const val = snap.val() || {};
-      setNoteExpiredCount(
-        Object.values(val).reduce(
-          (acc, item) => acc + (Number(item?.count) || 1),
-          0
-        )
-      );
     });
     return () => {
       unsubMsgs();
-      unsubNotices();
     };
-  }, [entered, activeNoteId, dbReady, ownerKey, nowTick]);
+  }, [entered, activeNoteId, dbReady, ownerKey]);
 
   useEffect(() => {
     if (activeNoteId && noteBottomRef.current)
@@ -563,6 +549,7 @@ export default function App() {
     setNewNoteTitle("");
     setActiveNoteId(null);
     setSecretUnlocked(false);
+    setSelectedSecretMsgId(null);
     setDrawerOpen(false);
     setEntered(false);
   }
@@ -666,7 +653,14 @@ export default function App() {
     if (!userKey) return;
     setUsersRegistry((prev) =>
       prev[userKey]
-        ? { ...prev, [userKey]: { ...prev[userKey], status: "approved", approvedAt: Date.now() } }
+        ? {
+            ...prev,
+            [userKey]: {
+              ...prev[userKey],
+              status: "approved",
+              approvedAt: Date.now(),
+            },
+          }
         : prev
     );
     runDbWrite((db) =>
@@ -682,7 +676,14 @@ export default function App() {
     if (!userKey) return;
     setUsersRegistry((prev) =>
       prev[userKey]
-        ? { ...prev, [userKey]: { ...prev[userKey], status: "blocked", blockedAt: Date.now() } }
+        ? {
+            ...prev,
+            [userKey]: {
+              ...prev[userKey],
+              status: "blocked",
+              blockedAt: Date.now(),
+            },
+          }
         : prev
     );
     runDbWrite((db) =>
@@ -698,7 +699,14 @@ export default function App() {
     if (!userKey) return;
     setUsersRegistry((prev) =>
       prev[userKey]
-        ? { ...prev, [userKey]: { ...prev[userKey], status: "approved", blockedAt: null } }
+        ? {
+            ...prev,
+            [userKey]: {
+              ...prev[userKey],
+              status: "approved",
+              blockedAt: null,
+            },
+          }
         : prev
     );
     runDbWrite((db) =>
@@ -731,6 +739,7 @@ export default function App() {
     const note = {
       id: "note_" + now + "_" + Math.random().toString(36).slice(2, 6),
       title,
+      authorName: myDisplayNick,
       createdAt: now,
       updatedAt: now,
     };
@@ -759,7 +768,6 @@ export default function App() {
       runDbWrite((db) => {
         remove(ref(db, `${DB_ROOT}/notes/${ownerKey}/${noteId}`));
         remove(ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${noteId}`));
-        remove(ref(db, `${DB_ROOT}/note_expired_notices/${ownerKey}/${noteId}`));
       });
     }
     setToast("Not silindi.");
@@ -775,9 +783,6 @@ export default function App() {
       if (ownerKey) {
         runDbWrite((db) => {
           remove(ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`));
-          remove(
-            ref(db, `${DB_ROOT}/note_expired_notices/${ownerKey}/${activeNoteId}`)
-          );
         });
       }
       setToast("Not kapatılırken temizlendi.");
@@ -805,7 +810,7 @@ export default function App() {
     setNotes((prev) =>
       prev.map((n) =>
         n.id === activeNoteId
-          ? { ...n, updatedAt: now, lastPreview: clean }
+          ? { ...n, updatedAt: now, lastPreview: clean, authorName: myDisplayNick }
           : n
       )
     );
@@ -856,12 +861,8 @@ export default function App() {
     if (ownerKey) {
       runDbWrite((db) => {
         remove(ref(db, `${DB_ROOT}/note_messages/${ownerKey}/${activeNoteId}`));
-        remove(
-          ref(db, `${DB_ROOT}/note_expired_notices/${ownerKey}/${activeNoteId}`)
-        );
       });
     }
-    setNoteExpiredCount(0);
     setToast("Temizlendi.");
   }
 
@@ -907,17 +908,32 @@ export default function App() {
     if (!secretUnlocked || !secretInput.trim()) return;
     const clean = secretInput.trim();
     setSecretInput("");
+    const now = Date.now();
     const msg = {
-      id: "sec_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+      id: "sec_" + now + "_" + Math.random().toString(36).slice(2, 5),
       senderId: myId,
       senderName: myDisplayNick,
       text: clean,
-      ts: Date.now(),
+      ts: now,
+      seenBy: { [myId]: { name: myDisplayNick, ts: now } },
     };
     setSecretMessages((prev) => [...prev.slice(-149), msg]);
     runDbWrite((db) =>
       push(ref(db, `${DB_ROOT}/secret_room/messages`), msg)
     );
+  }
+
+  function handleClickSecretMsg(msg) {
+    const key = msg.fbKey || msg.id;
+    setSelectedSecretMsgId((prev) => (prev === key ? null : key));
+    if (msg.fbKey) {
+      runDbWrite((db) =>
+        set(
+          ref(db, `${DB_ROOT}/secret_room/messages/${msg.fbKey}/seenBy/${myId}`),
+          { name: myDisplayNick, ts: Date.now() }
+        )
+      );
+    }
   }
 
   function handleDeleteSecretMsg(msg) {
@@ -942,6 +958,7 @@ export default function App() {
     setSecretMessages((prev) =>
       prev.filter((item) => (item.fbKey || item.id) !== key)
     );
+    if (selectedSecretMsgId === key) setSelectedSecretMsgId(null);
     setToast("Mesaj silindi.");
   }
 
@@ -952,6 +969,7 @@ export default function App() {
     });
     setSecretMessages([]);
     setSecretExpiredCount(0);
+    setSelectedSecretMsgId(null);
     setToast("Temizlendi.");
   }
 
@@ -1141,6 +1159,7 @@ export default function App() {
                 const isSelected = activeNoteId === note.id;
                 const msgs = noteMessagesMap[note.id] || [];
                 const lastMsg = msgs[msgs.length - 1];
+                const author = lastMsg?.senderName || note.authorName;
                 return (
                   <div
                     key={note.id}
@@ -1181,6 +1200,7 @@ export default function App() {
                             isSelected ? "text-white/80" : tg.muted
                           }`}
                         >
+                          {author ? `${author}: ` : ""}
                           {lastMsg?.text || note.lastPreview || "Henüz mesaj yok"}
                         </p>
                       </div>
@@ -1255,47 +1275,74 @@ export default function App() {
                   </div>
                 ) : (
                   secretMessages.map((m) => {
+                    const key = m.fbKey || m.id;
                     const mine = m.senderId === myId;
+                    const expiresAt = m.ts ? Number(m.ts) + ONE_HOUR_MS : null;
+                    const seenList = m.seenBy ? Object.values(m.seenBy) : [];
+                    const isExpanded = selectedSecretMsgId === key;
                     return (
                       <div
-                        key={m.fbKey || m.id}
-                        className={`flex items-center gap-1.5 ${
-                          mine ? "justify-end" : "justify-start"
+                        key={key}
+                        className={`flex flex-col ${
+                          mine ? "items-end" : "items-start"
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSecretMsg(m)}
-                          className={`p-1 rounded-full opacity-70 hover:opacity-100 ${
-                            mine ? "order-1" : "order-2"
-                          } hover:bg-white/10 text-[#9fb1c4]`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
                         <div
-                          className={`${
-                            mine ? "order-2" : "order-1"
-                          } max-w-[78%] sm:max-w-[65%] px-3 py-1.5 rounded-2xl text-sm ${
-                            mine
-                              ? `${tg.msgOut} rounded-br-sm`
-                              : `${tg.msgIn} rounded-bl-sm`
+                          className={`flex items-center gap-1.5 ${
+                            mine ? "justify-end" : "justify-start"
                           }`}
                         >
-                          <div className="text-[10px] font-bold opacity-85 mb-0.5">
-                            {m.senderName || myDisplayNick}
-                          </div>
-                          <div className="break-words whitespace-pre-wrap">
-                            {m.text}
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSecretMsg(m)}
+                            className={`p-1 rounded-full opacity-70 hover:opacity-100 ${
+                              mine ? "order-1" : "order-2"
+                            } hover:bg-white/10 text-[#9fb1c4]`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                           <div
-                            className={`flex items-center justify-end gap-1 text-[10px] mt-0.5 ${
-                              mine ? "text-white/75" : "text-[#b6cce0]"
+                            onClick={() => handleClickSecretMsg(m)}
+                            className={`cursor-pointer ${
+                              mine ? "order-2" : "order-1"
+                            } max-w-[78%] sm:max-w-[65%] px-3 py-1.5 rounded-2xl text-sm ${
+                              mine
+                                ? `${tg.msgOut} rounded-br-sm`
+                                : `${tg.msgIn} rounded-bl-sm`
                             }`}
                           >
-                            <span>{formatClock(m.ts)}</span>
-                            {mine && <CheckCheck className="w-3.5 h-3.5" />}
+                            <div className="text-[10px] font-bold opacity-85 mb-0.5">
+                              {m.senderName || myDisplayNick}
+                            </div>
+                            <div className="break-words whitespace-pre-wrap">
+                              {m.text}
+                            </div>
+                            <div
+                              className={`flex flex-wrap items-center justify-end gap-1.5 text-[10px] mt-0.5 ${
+                                mine ? "text-white/80" : "text-[#b6cce0]"
+                              }`}
+                            >
+                              <span>{formatClock(m.ts)}</span>
+                              {expiresAt && (
+                                <span>• Silinme: {formatClock(expiresAt)}</span>
+                              )}
+                              {mine && <CheckCheck className="w-3.5 h-3.5" />}
+                            </div>
                           </div>
                         </div>
+                        {isExpanded && (
+                          <div className="mt-1 px-2.5 py-1 rounded-xl bg-[#182533] text-[10px] text-[#b6cce0] inline-flex items-center gap-1.5">
+                            <Eye className="w-3 h-3 text-sky-300" />
+                            <span>
+                              Görenler:{" "}
+                              {seenList.length > 0
+                                ? seenList
+                                    .map((s) => s?.name || "Kullanıcı")
+                                    .join(", ")
+                                : "Henüz kimse görmedi"}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     );
                   })
@@ -1369,13 +1416,6 @@ export default function App() {
                 </div>
               </header>
               <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-5 py-2.5 space-y-2">
-                {noteExpiredCount > 0 && (
-                  <div className="flex justify-center">
-                    <div className="px-3 py-1 rounded-xl text-[11px] italic bg-[#182533] text-[#9fb1c4]">
-                      {noteExpiredCount} mesaj zaman aşımı nedeniyle silindi
-                    </div>
-                  </div>
-                )}
                 {activeNoteMessages.length === 0 ? (
                   <div className="h-full flex items-center justify-center">
                     <div className="px-3.5 py-1.5 rounded-2xl text-xs bg-[#182533] text-[#7f91a4]">
@@ -1410,6 +1450,9 @@ export default function App() {
                               : `${tg.msgIn} rounded-bl-sm`
                           }`}
                         >
+                          <div className="text-[10px] font-bold opacity-85 mb-0.5">
+                            {m.senderName || myDisplayNick}
+                          </div>
                           <div className="break-words whitespace-pre-wrap">
                             {m.text}
                           </div>
